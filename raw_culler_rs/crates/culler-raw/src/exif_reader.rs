@@ -3,10 +3,56 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 use culler_core::ExifMetadata;
 use exif::{In, Reader, Tag, Value};
+use image::DynamicImage;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
+
+/// Reads the EXIF Orientation tag (1..=8) from a file on disk (RAW or JPEG).
+/// Returns `1` (normal / upright) if the tag is absent or unreadable.
+pub fn read_exif_orientation(filepath: &Path) -> u16 {
+    let Ok(file) = File::open(filepath) else {
+        return 1;
+    };
+    let mut buf_reader = BufReader::new(file);
+    read_orientation_from_reader(&mut buf_reader)
+}
+
+/// Reads the EXIF Orientation tag (1..=8) from an in-memory JPEG/RAW byte slice.
+/// Returns `1` (normal / upright) if the tag is absent or unreadable.
+pub fn read_exif_orientation_from_bytes(bytes: &[u8]) -> u16 {
+    let mut cursor = Cursor::new(bytes);
+    read_orientation_from_reader(&mut cursor)
+}
+
+fn read_orientation_from_reader<R: std::io::BufRead + std::io::Seek>(reader: &mut R) -> u16 {
+    let Ok(exif) = Reader::new().read_from_container(reader) else {
+        return 1;
+    };
+    let Some(field) = exif.get_field(Tag::Orientation, In::PRIMARY) else {
+        return 1;
+    };
+    match field.value.get_uint(0) {
+        Some(v) if (1..=8).contains(&v) => v as u16,
+        _ => 1,
+    }
+}
+
+/// Applies an EXIF Orientation transformation (1..=8) to a `DynamicImage` so that
+/// the resulting pixel buffer is upright.
+pub fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
 
 /// Extracts `(captured_at_unix_seconds, ExifMetadata)` from a camera RAW file, falling back
 /// gracefully to the file's modification timestamp if `DateTimeOriginal` is absent.

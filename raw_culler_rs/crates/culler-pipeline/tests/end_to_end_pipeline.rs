@@ -87,8 +87,8 @@ fn test_full_5_phase_pipeline_xmp_and_manual_reelection() {
     let p_sharp = raw_src_dir.join("portrait_personA_open_01.CR3");
     let p_soft = raw_src_dir.join("portrait_personA_open_02.CR3");
     let p_blink = raw_src_dir.join("portrait_personA_blink_03.CR3");
-    let l_1 = raw_src_dir.join("paysage_mountain_01.ARW");
-    let l_2 = raw_src_dir.join("paysage_mountain_02.ARW");
+    let l_1 = raw_src_dir.join("landscape_mountain_01.ARW");
+    let l_2 = raw_src_dir.join("landscape_mountain_02.ARW");
 
     write_synthetic_raw(&p_sharp, [175, 130, 110], true);
     write_synthetic_raw(&p_soft, [174, 129, 111], false);
@@ -137,17 +137,17 @@ fn test_full_5_phase_pipeline_xmp_and_manual_reelection() {
     for cat in Category::ALL {
         assert!(out_dir.join(cat.as_str()).is_dir());
     }
-    assert!(out_dir.join("portrait").join("sujet_01").is_dir());
+    assert!(out_dir.join("portrait").join("subject_01").is_dir());
     assert!(out_dir
         .join("portrait")
-        .join("sujet_01")
+        .join("subject_01")
         .join("portrait_personA_open_01.CR3")
         .exists());
 
     // Validate Adobe XMP sidecar content
     let xmp_path = out_dir
         .join("portrait")
-        .join("sujet_01")
+        .join("subject_01")
         .join("portrait_personA_open_01.xmp");
     let xmp_content = std::fs::read_to_string(&xmp_path).unwrap();
     assert!(xmp_content.contains("<?xpacket begin="));
@@ -157,13 +157,13 @@ fn test_full_5_phase_pipeline_xmp_and_manual_reelection() {
     assert!(xmp_content.contains("xmp:Rating=\"5\""));
     assert!(xmp_content.contains("<dc:subject>"));
     assert!(xmp_content.contains("<rdf:li>portrait</rdf:li>"));
-    assert!(xmp_content.contains("<rdf:li>sujet_01</rdf:li>"));
+    assert!(xmp_content.contains("<rdf:li>subject_01</rdf:li>"));
 
     // Verify blink portrait received 1-star rating due to EAR penalty
     let blink_xmp = std::fs::read_to_string(
         out_dir
             .join("portrait")
-            .join("sujet_01")
+            .join("subject_01")
             .join("portrait_personA_blink_03.xmp"),
     )
     .unwrap();

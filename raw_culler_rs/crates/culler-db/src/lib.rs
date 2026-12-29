@@ -157,11 +157,11 @@ pub fn sanitize_folder_name(name: &str, fallback: &str) -> String {
 
 fn humanize_cluster_key(cluster_key: &str) -> String {
     if cluster_key == UNCLASSIFIED_CLUSTER_LABEL {
-        return "Non classé".to_string();
+        return "Uncategorized".to_string();
     }
-    if let Some(rest) = cluster_key.strip_prefix("sujet_") {
+    if let Some(rest) = cluster_key.strip_prefix("subject_") {
         if let Ok(num) = rest.parse::<u32>() {
-            return format!("Sujet {num:02}");
+            return format!("Subject {num}");
         }
     }
     cluster_key.replace('_', " ")
@@ -290,7 +290,7 @@ impl Database {
         let slug = sanitize_folder_name(&clean_name, "photoshoot").replace(' ', "_");
         let resolved_out = out_dir
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| format!("./out/{slug}"));
+            .unwrap_or_else(|| culler_core::default_app_data_dir().join("out").join(&slug).to_string_lossy().to_string());
         let source_json = serde_json::to_string(sources)?;
 
         let conn = self.connect()?;
@@ -795,8 +795,8 @@ impl Database {
             let mut stmt = tx
                 .prepare(
                     "SELECT id,
-                            COALESCE(photo_type, 'autre'),
-                            COALESCE(subject_cluster_id, 'non_classe'),
+                            COALESCE(photo_type, 'other'),
+                            COALESCE(subject_cluster_id, 'uncategorized'),
                             COALESCE(duplicate_group_id, '')
                      FROM photos
                      WHERE photoshoot_id = ?1
@@ -826,7 +826,7 @@ impl Database {
 
         for (_, raw_cat, ckey, _) in &photo_rows {
             let cat = Category::from_slug(raw_cat)
-                .unwrap_or(Category::Autre)
+                .unwrap_or(Category::Other)
                 .as_str()
                 .to_string();
             let key = (cat.clone(), ckey.clone());
@@ -856,7 +856,7 @@ impl Database {
 
         for (pid, raw_cat, ckey, raw_gkey) in &photo_rows {
             let cat = Category::from_slug(raw_cat)
-                .unwrap_or(Category::Autre)
+                .unwrap_or(Category::Other)
                 .as_str()
                 .to_string();
             let sid = subject_id_map[&(cat.clone(), ckey.clone())];
@@ -871,7 +871,7 @@ impl Database {
             } else {
                 let next_p = pose_counts_per_subj.get(&sid).copied().unwrap_or(0) + 1;
                 pose_counts_per_subj.insert(sid, next_p);
-                let pname = format!("Pose {next_p:02}");
+                let pname = format!("{} {next_p}", cluster_prefix_for_category(&cat));
                 tx.execute(
                     "INSERT INTO poses (photoshoot_id, subject_id, group_key, name, sort_order)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1090,12 +1090,12 @@ impl Database {
         {
             let mut stmt = conn
                 .prepare(
-                    "SELECT COALESCE(photo_type, 'autre') AS cat,
+                    "SELECT COALESCE(photo_type, 'other') AS cat,
                             COALESCE(SUM(CASE WHEN is_rejected = 0 THEN 1 ELSE 0 END), 0) AS active_cnt,
                             COUNT(*) AS total_cnt
                      FROM photos
                      WHERE photoshoot_id = ?1
-                     GROUP BY COALESCE(photo_type, 'autre')",
+                     GROUP BY COALESCE(photo_type, 'other')",
                 )
                 .map_err(db_err)?;
             let mut rows = stmt.query(params![photoshoot_id]).map_err(db_err)?;
@@ -1320,7 +1320,7 @@ impl Database {
         name: &str,
     ) -> Result<SubjectRecord> {
         let clean_name = if name.trim().is_empty() {
-            "Nouveau Sujet".to_string()
+            "New Subject".to_string()
         } else {
             name.trim().to_string()
         };
@@ -1348,10 +1348,11 @@ impl Database {
         )
         .map_err(db_err)?;
         let sid = tx.last_insert_rowid();
+        let init_pose_name = format!("{} 1", cluster_prefix_for_category(category.as_str()));
         tx.execute(
             "INSERT INTO poses (photoshoot_id, subject_id, group_key, name, sort_order)
-             VALUES (?1, ?2, ?3, 'Pose 01', 1)",
-            params![photoshoot_id, sid, format!("{ckey}_pose_01")],
+             VALUES (?1, ?2, ?3, ?4, 1)",
+            params![photoshoot_id, sid, format!("{ckey}_pose_1"), init_pose_name],
         )
         .map_err(db_err)?;
         tx.execute(
@@ -1392,6 +1393,41 @@ impl Database {
         tx.execute(
             "UPDATE photos SET subject_cluster_id = ?1 WHERE subject_id = ?2",
             params![slug, subject_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE photoshoots SET needs_sync = 1 WHERE id = ?1",
+            params![shoot_id],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Deletes a subject and its poses non-destructively: any photos assigned to the
+    /// subject have `subject_id` and `pose_id` cleared (`NULL`) rather than being deleted.
+    pub fn delete_subject(&self, subject_id: i64) -> Result<()> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let shoot_id: i64 = tx
+            .query_row(
+                "SELECT photoshoot_id FROM subjects WHERE id = ?1",
+                params![subject_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        tx.execute(
+            "UPDATE photos SET subject_id = NULL, pose_id = NULL WHERE subject_id = ?1",
+            params![subject_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM poses WHERE subject_id = ?1",
+            params![subject_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM subjects WHERE id = ?1",
+            params![subject_id],
         )
         .map_err(db_err)?;
         tx.execute(
@@ -1479,16 +1515,12 @@ impl Database {
                 .map_err(db_err)?
         };
 
+        let pose_prefix = cluster_prefix_for_category(&dst_cat);
         for (idx, poid) in src_poses.iter().enumerate() {
             let new_order = max_pose_order + (idx as i64) + 1;
             tx.execute(
-                "UPDATE poses SET subject_id = ?1, name = ?2, sort_order = ?3 WHERE id = ?4",
-                params![
-                    target_subject_id,
-                    format!("Pose {new_order:02}"),
-                    new_order,
-                    poid
-                ],
+                "UPDATE poses SET subject_id = ?1, sort_order = ?2 WHERE id = ?3",
+                params![target_subject_id, new_order, poid],
             )
             .map_err(db_err)?;
         }
@@ -1508,7 +1540,9 @@ impl Database {
 
         let target_poses: Vec<i64> = {
             let mut stmt = tx
-                .prepare("SELECT id FROM poses WHERE subject_id = ?1")
+                .prepare(
+                    "SELECT id FROM poses WHERE subject_id = ?1 ORDER BY sort_order ASC, id ASC",
+                )
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(params![target_subject_id], |r| r.get(0))
@@ -1516,6 +1550,15 @@ impl Database {
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(db_err)?
         };
+
+        for (idx, poid) in target_poses.iter().enumerate() {
+            let seq = (idx as i64) + 1;
+            tx.execute(
+                "UPDATE poses SET name = ?1, sort_order = ?2 WHERE id = ?3",
+                params![format!("{pose_prefix} {seq}"), seq, poid],
+            )
+            .map_err(db_err)?;
+        }
 
         Self::recompute_rankings_and_covers_in_tx(
             &tx,
@@ -1534,11 +1577,11 @@ impl Database {
     pub fn create_pose(&self, subject_id: i64, name: Option<&str>) -> Result<PoseRecord> {
         let mut conn = self.connect()?;
         let tx = conn.transaction().map_err(db_err)?;
-        let (shoot_id, ckey): (i64, String) = tx
+        let (shoot_id, cat, ckey): (i64, String, String) = tx
             .query_row(
-                "SELECT photoshoot_id, cluster_key FROM subjects WHERE id = ?1",
+                "SELECT photoshoot_id, category, cluster_key FROM subjects WHERE id = ?1",
                 params![subject_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(db_err)?;
         let max_order: i64 = tx
@@ -1553,7 +1596,7 @@ impl Database {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .unwrap_or_else(|| format!("Pose {next_order:02}"));
+            .unwrap_or_else(|| format!("{} {next_order}", cluster_prefix_for_category(&cat)));
         let gkey = format!(
             "{ckey}_manual_pose_{}_{next_order}",
             Utc::now().timestamp_millis()
@@ -1581,6 +1624,64 @@ impl Database {
             name: pose_name,
             sort_order: next_order,
         })
+    }
+
+    /// Renames a pose/angle row.
+    pub fn rename_pose(&self, pose_id: i64, new_name: &str) -> Result<()> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(CullerError::InvalidInput(
+                "Pose name cannot be empty".into(),
+            ));
+        }
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let shoot_id: i64 = tx
+            .query_row(
+                "SELECT photoshoot_id FROM poses WHERE id = ?1",
+                params![pose_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        tx.execute(
+            "UPDATE poses SET name = ?1 WHERE id = ?2",
+            params![trimmed, pose_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE photoshoots SET needs_sync = 1 WHERE id = ?1",
+            params![shoot_id],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Deletes a pose/angle row non-destructively: photos inside that pose keep their
+    /// `subject_id` and have `pose_id` cleared (`NULL`), and subject cover/rankings are updated.
+    pub fn delete_pose(&self, pose_id: i64) -> Result<()> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let (shoot_id, subject_id): (i64, i64) = tx
+            .query_row(
+                "SELECT photoshoot_id, subject_id FROM poses WHERE id = ?1",
+                params![pose_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        tx.execute(
+            "UPDATE photos SET pose_id = NULL WHERE pose_id = ?1",
+            params![pose_id],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM poses WHERE id = ?1", params![pose_id])
+            .map_err(db_err)?;
+        Self::recompute_rankings_and_covers_in_tx(&tx, shoot_id, Some(&[subject_id]), None)?;
+        tx.execute(
+            "UPDATE photoshoots SET needs_sync = 1 WHERE id = ?1",
+            params![shoot_id],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// Moves one or more photos to an existing pose, a new pose inside a target subject,
@@ -1672,10 +1773,18 @@ impl Database {
                         "subj_{sid}_pose_{}_{next_order}",
                         Utc::now().timestamp_millis()
                     );
+                    let target_cat: String = tx
+                        .query_row(
+                            "SELECT category FROM subjects WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .map_err(db_err)?;
+                    let pose_label = format!("{} {next_order}", cluster_prefix_for_category(&target_cat));
                     tx.execute(
                         "INSERT INTO poses (photoshoot_id, subject_id, group_key, name, sort_order)
                          VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![shoot_id, sid, gk, format!("Pose {next_order:02}"), next_order],
+                        params![shoot_id, sid, gk, pose_label, next_order],
                     )
                     .map_err(db_err)?;
                     (sid, tx.last_insert_rowid(), gk)
@@ -1846,7 +1955,7 @@ impl Database {
             id: row.get("id")?,
             photoshoot_id: row.get("photoshoot_id")?,
             cluster_key: row.get("cluster_key")?,
-            category: Category::from_slug(&cat_s).unwrap_or(Category::Autre),
+            category: Category::from_slug(&cat_s).unwrap_or(Category::Other),
             name: row.get("name")?,
             cover_photo_id: row.get("cover_photo_id")?,
             cover_thumb_path: row.get("cover_thumb_path")?,
@@ -1891,6 +2000,14 @@ impl Database {
             subject_name: row.get("subject_name").ok().flatten(),
             pose_name: row.get("pose_name").ok().flatten(),
         })
+    }
+}
+
+fn cluster_prefix_for_category(category_slug: &str) -> &'static str {
+    if Category::from_slug(category_slug) == Some(Category::Portrait) {
+        "Pose"
+    } else {
+        "Angle"
     }
 }
 
@@ -1957,14 +2074,14 @@ mod tests {
         db.update_clusters_batch(&[
             (
                 p1,
-                "sujet_01".into(),
-                "portrait_sujet_01_dup_01".into(),
+                "subject_01".into(),
+                "portrait_subject_01_dup_01".into(),
                 Some("aaaa0000aaaa0000".into()),
             ),
             (
                 p2,
-                "sujet_01".into(),
-                "portrait_sujet_01_dup_01".into(),
+                "subject_01".into(),
+                "portrait_subject_01_dup_01".into(),
                 Some("aaaa0000aaaa0001".into()),
             ),
         ])
@@ -2015,5 +2132,98 @@ mod tests {
         let shoot_after = db.get_photoshoot(shoot.id).unwrap().unwrap();
         assert_eq!(shoot_after.cover_photo_id, Some(p2));
         assert!(shoot_after.needs_sync);
+    }
+
+    #[test]
+    fn test_pose_and_angle_naming_and_merge_renumbering() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("merge_test.sqlite3")).unwrap();
+        let shoot = db
+            .create_photoshoot(
+                "Merge Test",
+                &PhotoshootSources {
+                    files: vec![],
+                    folders: vec![],
+                    recursive: false,
+                },
+                None,
+            )
+            .unwrap();
+
+        // Portrait subjects: Pose 1, Pose 2, ...
+        let s1 = db.create_subject(shoot.id, Category::Portrait, "Alice").unwrap();
+        let s2 = db.create_subject(shoot.id, Category::Portrait, "Bob").unwrap();
+        db.create_pose(s1.id, None).unwrap();
+
+        let s1_detail = db.get_subject_detail(s1.id).unwrap().unwrap();
+        let s1_names: Vec<&str> = s1_detail.poses.iter().map(|p| p.pose.name.as_str()).collect();
+        assert_eq!(s1_names, vec!["Pose 1", "Pose 2"]);
+
+        db.merge_subjects(s2.id, s1.id).unwrap();
+        let merged = db.get_subject_detail(s1.id).unwrap().unwrap();
+        let merged_names: Vec<&str> = merged.poses.iter().map(|p| p.pose.name.as_str()).collect();
+        assert_eq!(merged_names, vec!["Pose 1", "Pose 2", "Pose 3"]);
+
+        // Landscape subjects: Angle 1, Angle 2, ...
+        let l1 = db.create_subject(shoot.id, Category::Landscape, "Mountain").unwrap();
+        let l2 = db.create_subject(shoot.id, Category::Landscape, "Lake").unwrap();
+        db.merge_subjects(l2.id, l1.id).unwrap();
+        let merged_land = db.get_subject_detail(l1.id).unwrap().unwrap();
+        let land_names: Vec<&str> = merged_land
+            .poses
+            .iter()
+            .map(|p| p.pose.name.as_str())
+            .collect();
+        assert_eq!(land_names, vec!["Angle 1", "Angle 2"]);
+    }
+
+    #[test]
+    fn test_rename_delete_pose_and_delete_subject() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("crud_test.sqlite3")).unwrap();
+        let shoot = db
+            .create_photoshoot(
+                "CRUD Test",
+                &PhotoshootSources {
+                    files: vec![],
+                    folders: vec![],
+                    recursive: false,
+                },
+                None,
+            )
+            .unwrap();
+
+        let s1 = db.create_subject(shoot.id, Category::Portrait, "Alice").unwrap();
+        let p_extra = db.create_pose(s1.id, None).unwrap();
+        let (ph_id, _) = db
+            .upsert_ingested_photo(
+                shoot.id,
+                "/tmp/IMG_1.ARW",
+                "h1",
+                None,
+                &ExifMetadata::default(),
+                None,
+            )
+            .unwrap();
+        db.move_photos(&[ph_id], Some(s1.id), Some(p_extra.id), false)
+            .unwrap();
+
+        // Rename pose
+        db.rename_pose(p_extra.id, "Side Profile").unwrap();
+        let detail = db.get_subject_detail(s1.id).unwrap().unwrap();
+        assert!(detail.poses.iter().any(|p| p.pose.name == "Side Profile"));
+
+        // Delete pose (non-destructive: photo keeps subject_id, pose_id becomes NULL)
+        db.delete_pose(p_extra.id).unwrap();
+        let detail_after_pose = db.get_subject_detail(s1.id).unwrap().unwrap();
+        assert!(!detail_after_pose
+            .poses
+            .iter()
+            .any(|p| p.pose.id == p_extra.id));
+
+        // Delete subject (non-destructive: photo still exists)
+        db.delete_subject(s1.id).unwrap();
+        assert!(db.get_subject_detail(s1.id).unwrap().is_none());
+        assert!(db.get_photo_by_id(ph_id).unwrap().is_some());
     }
 }

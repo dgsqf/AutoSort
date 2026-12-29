@@ -4,13 +4,13 @@
 //! ```text
 //! out/
 //! ├── portrait/
-//! │   ├── sujet_01/
+//! │   ├── subject_01/
 //! │   │   ├── IMG_0001.CR3   # hardlink/symlink (or copy)
 //! │   │   └── IMG_0001.xmp   # valid Adobe XML/XMP sidecar with Rating, dc:subject & culler scores
-//! │   └── non_classe/
-//! ├── paysage/
-//! ├── animalier/
-//! └── autre/
+//! │   └── uncategorized/
+//! ├── landscape/
+//! ├── wildlife/
+//! └── other/
 //! ```
 //! Original RAW files are strictly read-only and never modified, moved, or deleted.
 
@@ -71,7 +71,7 @@ pub fn build_xmp_sidecar(photo: &PhotoRecord) -> String {
 
     let category = photo
         .photo_type
-        .unwrap_or(Category::Autre)
+        .unwrap_or(Category::Other)
         .as_str();
     let subject_id = photo
         .subject_cluster_id
@@ -345,7 +345,7 @@ pub fn run_export_phase(
             continue;
         }
 
-        let category = photo.photo_type.unwrap_or(Category::Autre).as_str();
+        let category = photo.photo_type.unwrap_or(Category::Other).as_str();
         let subject_folder = photo
             .subject_cluster_id
             .as_deref()

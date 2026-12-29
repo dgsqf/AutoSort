@@ -5,7 +5,10 @@
 
 use culler_core::{AppConfig, CullerError, PhotoshootSources, PipelinePhase, Result};
 use culler_db::Database;
-use culler_raw::{compute_fast_file_hash, discover_raw_inputs, extract_exif_metadata, extract_raw_thumbnail};
+use culler_raw::{
+    compute_fast_file_hash, discover_raw_inputs, extract_exif_metadata, extract_raw_thumbnail,
+    read_exif_orientation,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
@@ -86,8 +89,17 @@ fn ingest_single_raw(
     let file_hash = compute_fast_file_hash(raw_path, config.hash_chunk_bytes)?;
     let thumb_dest = config.thumbs_cache_dir.join(format!("{file_hash}.jpg"));
 
+    let raw_orientation = read_exif_orientation(raw_path);
+    let cached_thumb_needs_rotation = if thumb_dest.is_file() && matches!(raw_orientation, 5..=8) {
+        image::image_dimensions(&thumb_dest)
+            .map(|(w, h)| w > h)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
     if let Some(existing) = db.get_photo_by_filepath(photoshoot_id, filepath_str)? {
-        if existing.file_hash == file_hash {
+        if existing.file_hash == file_hash && !cached_thumb_needs_rotation {
             if let Some(tp) = &existing.thumb_path {
                 if std::path::Path::new(tp).is_file() {
                     return Ok(false);
@@ -96,7 +108,7 @@ fn ingest_single_raw(
         }
     }
 
-    if !thumb_dest.is_file() {
+    if !thumb_dest.is_file() || cached_thumb_needs_rotation {
         extract_raw_thumbnail(raw_path, &thumb_dest, config.scoring.thumbnail_max_dim)?;
     }
 

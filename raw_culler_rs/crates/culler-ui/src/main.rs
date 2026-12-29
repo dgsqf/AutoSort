@@ -83,6 +83,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         config.license_tier = LicenseTier::Pro;
     }
 
+    config.ensure_dirs()?;
     let db = Database::open(&config.db_path)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

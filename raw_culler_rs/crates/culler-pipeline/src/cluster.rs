@@ -1,6 +1,6 @@
 //! Phase 3 — Cluster Subjects & Poses (`cluster.rs`):
 //! 1. Subject level: Pure-Rust HDBSCAN/DBSCAN density clustering + complete-linkage cohesion guard
-//!    per category on L2 CLIP embeddings augmented with EXIF timestamp proximity -> `sujet_01`, `sujet_02`, `non_classe`.
+//!    per category on L2 CLIP embeddings augmented with EXIF timestamp proximity -> `subject_01`, `subject_02`, `uncategorized`.
 //! 2. Portrait refinement: Loads InsightFace (`buffalo_s`), extracts 512-D ArcFace identity embeddings
 //!    ONLY on `portrait` photos, explicitly `drop(session)`, and refines portrait `subject_cluster_id`s.
 //! 3. Pose / Quasi-duplicate level: Loads `DINOv2-small`, computes 384-D geometric embeddings + 64-bit DCT `pHash`
@@ -424,7 +424,7 @@ fn refine_portraits_with_arcface(
     for comp in comps {
         if comp.len() >= cfg.min_cluster_size {
             cluster_counter += 1;
-            let lbl = format!("sujet_{cluster_counter:02}");
+            let lbl = format!("subject_{cluster_counter:02}");
             for idx in comp {
                 refined.insert(with_face[idx].id, lbl.clone());
             }
@@ -448,7 +448,7 @@ fn refine_portraits_with_arcface(
         let grp = &noface_by_init[&k];
         if k != UNCLASSIFIED_CLUSTER_LABEL && grp.len() >= cfg.min_cluster_size {
             cluster_counter += 1;
-            let lbl = format!("sujet_{cluster_counter:02}");
+            let lbl = format!("subject_{cluster_counter:02}");
             for p in grp {
                 refined.insert(p.id, lbl.clone());
             }
@@ -491,7 +491,7 @@ pub fn run_cluster_phase(
 
     let mut by_category: HashMap<Category, Vec<&PhotoRecord>> = HashMap::new();
     for p in &photos {
-        let cat = p.photo_type.unwrap_or(Category::Autre);
+        let cat = p.photo_type.unwrap_or(Category::Other);
         by_category.entry(cat).or_default().push(p);
     }
 
@@ -531,7 +531,7 @@ pub fn run_cluster_phase(
         let remap: HashMap<i32, String> = positive_lbls
             .into_iter()
             .enumerate()
-            .map(|(i, old)| (old, format!("sujet_{:02}", i + 1)))
+            .map(|(i, old)| (old, format!("subject_{:02}", i + 1)))
             .collect();
 
         for (&p, &lbl) in valid_photos.iter().zip(raw_labels.iter()) {
@@ -611,7 +611,7 @@ pub fn run_cluster_phase(
     // -------------------------------------------------------------------------
     let mut clusters_map: HashMap<(Category, String), Vec<&PhotoRecord>> = HashMap::new();
     for p in &photos {
-        let cat = p.photo_type.unwrap_or(Category::Autre);
+        let cat = p.photo_type.unwrap_or(Category::Other);
         let subj = subject_assignments
             .get(&p.id)
             .cloned()

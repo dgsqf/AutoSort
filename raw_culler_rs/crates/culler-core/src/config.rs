@@ -1,4 +1,4 @@
-use directories::ProjectDirs;
+use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const RAW_EXTENSIONS: &[&str] = &["cr2", "cr3", "nef", "arw", "raf", "dng", "orf", "rw2"];
 
 /// Canonical label for unclustered / singleton noise subjects.
-pub const UNCLASSIFIED_CLUSTER_LABEL: &str = "non_classe";
+pub const UNCLASSIFIED_CLUSTER_LABEL: &str = "uncategorized";
 
 /// Business-model tier flag (Free vs optional Pro tier).
 ///
@@ -56,15 +56,19 @@ pub struct ModelPathsConfig {
     pub facemesh_onnx: String,
 }
 
+/// Returns the platform-appropriate AutoSort application data directory.
+/// - macOS: `~/Library/Application Support/AutoSort`
+/// - Windows: `%LOCALAPPDATA%\AutoSort`
+/// - Linux: `~/.local/share/AutoSort`
+pub fn default_app_data_dir() -> PathBuf {
+    BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().join("AutoSort"))
+        .unwrap_or_else(|| std::env::temp_dir().join("AutoSort"))
+}
+
 impl Default for ModelPathsConfig {
     fn default() -> Self {
-        let models_dir = if Path::new("./models").is_dir() {
-            PathBuf::from("./models")
-        } else if Path::new("../models").is_dir() {
-            PathBuf::from("../models")
-        } else {
-            PathBuf::from("./models")
-        };
+        let models_dir = default_app_data_dir().join("models");
 
         Self {
             models_dir,
@@ -183,14 +187,13 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        let thumbs_cache_dir = ProjectDirs::from("com", "rawculler", "raw_culler")
-            .map(|dirs| dirs.cache_dir().join("thumbs"))
-            .unwrap_or_else(|| PathBuf::from("./.cache/raw_culler/thumbs"));
+        let app_dir = default_app_data_dir();
+        let thumbs_cache_dir = app_dir.join("cache").join("thumbs");
 
         Self {
-            db_path: PathBuf::from("./raw_culler_rs.sqlite3"),
+            db_path: app_dir.join("autosort.sqlite3"),
             thumbs_cache_dir,
-            out_dir: PathBuf::from("./out"),
+            out_dir: app_dir.join("out"),
             export_mode: ExportLinkMode::HardlinkOrSymlink,
             prefer_hardlink: true,
             dry_run: false,
@@ -205,6 +208,27 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Creates the AutoSort application data, models, and cache directories if missing.
+    pub fn ensure_dirs(&self) -> std::io::Result<()> {
+        if let Some(parent) = self.db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::create_dir_all(&self.models.models_dir)?;
+        std::fs::create_dir_all(&self.thumbs_cache_dir)?;
+        std::fs::create_dir_all(self.import_thumbs_cache_dir())?;
+        Ok(())
+    }
+
+    /// Directory for cached import-dialog RAW preview thumbnails inside the AutoSort cache folder.
+    pub fn import_thumbs_cache_dir(&self) -> PathBuf {
+        self.thumbs_cache_dir
+            .parent()
+            .unwrap_or(&self.thumbs_cache_dir)
+            .join("import_thumbs")
+    }
+
     /// Returns true if `path` has a supported camera RAW extension.
     pub fn is_supported_raw_path(path: &Path) -> bool {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {

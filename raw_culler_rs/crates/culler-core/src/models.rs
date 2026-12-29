@@ -6,34 +6,34 @@ use std::path::PathBuf;
 #[serde(rename_all = "lowercase")]
 pub enum Category {
     Portrait,
-    Paysage,
-    Animalier,
-    Autre,
+    Landscape,
+    Wildlife,
+    Other,
 }
 
 impl Category {
     pub const ALL: [Category; 4] = [
         Category::Portrait,
-        Category::Paysage,
-        Category::Animalier,
-        Category::Autre,
+        Category::Landscape,
+        Category::Wildlife,
+        Category::Other,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Portrait => "portrait",
-            Self::Paysage => "paysage",
-            Self::Animalier => "animalier",
-            Self::Autre => "autre",
+            Self::Landscape => "landscape",
+            Self::Wildlife => "wildlife",
+            Self::Other => "other",
         }
     }
 
     pub fn display_label(self) -> &'static str {
         match self {
             Self::Portrait => "Portrait",
-            Self::Paysage => "Paysage",
-            Self::Animalier => "Animalier",
-            Self::Autre => "Autre",
+            Self::Landscape => "Landscape",
+            Self::Wildlife => "Wildlife",
+            Self::Other => "Other",
         }
     }
 
@@ -42,13 +42,13 @@ impl Category {
             Self::Portrait => {
                 "a portrait photograph of a person, human face, model, headshot, people"
             }
-            Self::Paysage => {
+            Self::Landscape => {
                 "a landscape photograph of nature, mountains, sea, sky, scenery, architecture outdoors"
             }
-            Self::Animalier => {
+            Self::Wildlife => {
                 "a wildlife photograph of an animal, bird, pet, mammal, macro insect in nature"
             }
-            Self::Autre => {
+            Self::Other => {
                 "a still life photograph, object, food, street detail, interior, document, miscellaneous"
             }
         }
@@ -57,9 +57,9 @@ impl Category {
     pub fn from_slug(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "portrait" => Some(Self::Portrait),
-            "paysage" => Some(Self::Paysage),
-            "animalier" => Some(Self::Animalier),
-            "autre" => Some(Self::Autre),
+            "landscape" => Some(Self::Landscape),
+            "wildlife" => Some(Self::Wildlife),
+            "other" => Some(Self::Other),
             _ => None,
         }
     }

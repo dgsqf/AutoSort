@@ -1352,7 +1352,7 @@ fn mock_clip_visual_embedding(
         .any(|k| low.contains(k))
     {
         0
-    } else if ["paysage", "landscape", "mountain", "nature", "sea"]
+    } else if ["landscape", "landscape", "mountain", "nature", "sea"]
         .iter()
         .any(|k| low.contains(k))
     {
@@ -1362,7 +1362,7 @@ fn mock_clip_visual_embedding(
         .any(|k| low.contains(k))
     {
         2
-    } else if ["autre", "other", "object", "misc"]
+    } else if ["other", "other", "object", "misc"]
         .iter()
         .any(|k| low.contains(k))
     {

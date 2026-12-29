@@ -52,8 +52,15 @@ desktop.ini
 *.swp
 *.swo
 *~
+.agents
+.gemini
+.impeccable
+
 
 # Environment & local secrets
 .env
 .env.*
 !.env.example
+
+# Miscellaneous
+PRODUCT.MD

@@ -29,7 +29,7 @@ raw_culler_rs/
 ## Strict Single-Model RAM Discipline
 
 `culler-models::ModelsManager` enforces a mutex-backed single-model RAM lease across all 4 ONNX model families:
-1. **CLIP ViT-B/32** (`portrait`, `paysage`, `animalier`, `autre` zero-shot classification + 512-D L2 embeddings) -> `drop(session)`
+1. **CLIP ViT-B/32** (`portrait`, `landscape`, `wildlife`, `other` zero-shot classification + 512-D L2 embeddings) -> `drop(session)`
 2. **InsightFace (`buffalo_s`)** (SCRFD detector + 5-pt Umeyama alignment + 512-D ArcFace embeddings on `portrait` photos only) -> `drop(session)`
 3. **DINOv2-small (`vit-s/14`)** (384-D geometric embeddings + 64-bit DCT `pHash` on subjects with `>= 2` photos only) -> `drop(session)`
 4. **MediaPipe Face Mesh** (468-pt landmarks, eye bounding boxes & EAR blink detection on `portrait` photos only) -> `drop(session)`

@@ -5,6 +5,7 @@ pub mod error;
 pub mod models;
 
 pub use config::{
+    default_app_data_dir,
     AppConfig, ClusteringConfig, ExportLinkMode, LicenseTier, ModelPathsConfig, ScoringConfig,
     RAW_EXTENSIONS, UNCLASSIFIED_CLUSTER_LABEL,
 };

@@ -1,6 +1,6 @@
 //! Phase 2 — Classify (`classify.rs`):
 //! Loads CLIP/SigLIP via `ort`, computes L2-normalized image embeddings and dot-product against
-//! text embeddings for `portrait`, `paysage`, `animalier`, `autre`, explicitly `drop(session)`
+//! text embeddings for `portrait`, `landscape`, `wildlife`, `other`, explicitly `drop(session)`
 //! to release RAM, and persists `photo_type`, `type_confidence`, and embedding BLOBs to SQLite.
 
 use culler_core::{AppConfig, Category, CullerError, PhotoStatus, PipelinePhase, Result};

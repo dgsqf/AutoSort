@@ -16,7 +16,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
-pub use exif_reader::extract_exif_metadata;
+pub use exif_reader::{
+    apply_exif_orientation, extract_exif_metadata, read_exif_orientation,
+    read_exif_orientation_from_bytes,
+};
 pub use libraw_dyn::LibRawDynamic;
 
 /// Recursively (or shallowly) discovers supported camera RAW files across explicit files & folders.
@@ -128,12 +131,15 @@ pub fn extract_raw_thumbnail(
         std::fs::create_dir_all(parent)?;
     }
 
+    let raw_orientation = read_exif_orientation(raw_path);
+
     // 1. Dynamically linked LibRaw (`unpack_thumb`)
     if let Some(libraw) = LibRawDynamic::global() {
         match libraw.extract_thumbnail_bytes(raw_path) {
             Ok(libraw_dyn::ExtractedThumb::Jpeg(jpeg_bytes)) => {
                 if let Ok(img) = image::load_from_memory(&jpeg_bytes) {
-                    write_resized_jpeg(&img, dest_jpeg_path, max_dim)?;
+                    let oriented = orient_preview_image(img, Some(&jpeg_bytes), raw_orientation);
+                    write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
                     return Ok(dest_jpeg_path.to_path_buf());
                 }
             }
@@ -144,7 +150,8 @@ pub fn extract_raw_thumbnail(
             }) => {
                 if let Some(rgb) = image::RgbImage::from_raw(width, height, rgb_bytes) {
                     let dyn_img = DynamicImage::ImageRgb8(rgb);
-                    write_resized_jpeg(&dyn_img, dest_jpeg_path, max_dim)?;
+                    let oriented = orient_preview_image(dyn_img, None, raw_orientation);
+                    write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
                     return Ok(dest_jpeg_path.to_path_buf());
                 }
             }
@@ -171,14 +178,16 @@ pub fn extract_raw_thumbnail(
         });
     }
 
-    if let Some(img) = extract_largest_embedded_jpeg(&raw_bytes) {
-        write_resized_jpeg(&img, dest_jpeg_path, max_dim)?;
+    if let Some((img, jpeg_slice)) = extract_largest_embedded_jpeg_with_slice(&raw_bytes) {
+        let oriented = orient_preview_image(img, Some(jpeg_slice), raw_orientation);
+        write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
         return Ok(dest_jpeg_path.to_path_buf());
     }
 
     // 3. Direct image decode fallback (e.g. uncompressed TIFF-based DNG preview)
     if let Ok(img) = image::load_from_memory(&raw_bytes) {
-        write_resized_jpeg(&img, dest_jpeg_path, max_dim)?;
+        let oriented = orient_preview_image(img, Some(&raw_bytes), raw_orientation);
+        write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
         return Ok(dest_jpeg_path.to_path_buf());
     }
 
@@ -186,6 +195,36 @@ pub fn extract_raw_thumbnail(
         path: raw_path.to_path_buf(),
         reason: "Unable to unpack embedded JPEG thumbnail via LibRaw or container scan".into(),
     })
+}
+
+/// Applies the correct EXIF orientation to a decoded preview while avoiding double-rotation.
+///
+/// If the embedded JPEG stream carries an explicit non-normal Orientation tag (2..=8), that tag
+/// is applied directly. Otherwise, if the RAW container specifies Orientation (2..=8), we apply
+/// it—except we skip 90°/270° transforms (5..=8) if the decoded preview is already portrait
+/// (`height > width`), which prevents rotating an already-upright camera preview sideways.
+fn orient_preview_image(
+    img: DynamicImage,
+    embedded_jpeg_bytes: Option<&[u8]>,
+    raw_orientation: u16,
+) -> DynamicImage {
+    if let Some(bytes) = embedded_jpeg_bytes {
+        let jpeg_orientation = read_exif_orientation_from_bytes(bytes);
+        if jpeg_orientation != 1 {
+            return apply_exif_orientation(img, jpeg_orientation);
+        }
+    }
+
+    if raw_orientation != 1 {
+        let (w, h) = img.dimensions();
+        let swaps_axes = matches!(raw_orientation, 5..=8);
+        if swaps_axes && h > w {
+            return img;
+        }
+        return apply_exif_orientation(img, raw_orientation);
+    }
+
+    img
 }
 
 fn write_resized_jpeg(img: &DynamicImage, dest_jpeg_path: &Path, max_dim: u32) -> Result<()> {
@@ -217,6 +256,10 @@ fn write_resized_jpeg(img: &DynamicImage, dest_jpeg_path: &Path, max_dim: u32) -
 /// Scans a RAW container byte slice for embedded JPEG streams (`FF D8 FF ... FF D9`)
 /// and decodes the largest valid preview (`>= 32x32`), handling nested EXIF thumbnails cleanly.
 pub fn extract_largest_embedded_jpeg(raw_bytes: &[u8]) -> Option<DynamicImage> {
+    extract_largest_embedded_jpeg_with_slice(raw_bytes).map(|(img, _)| img)
+}
+
+fn extract_largest_embedded_jpeg_with_slice(raw_bytes: &[u8]) -> Option<(DynamicImage, &[u8])> {
     let mut soi_positions = Vec::new();
     let mut i = 0usize;
     while i + 3 < raw_bytes.len() {
@@ -271,23 +314,21 @@ pub fn extract_largest_embedded_jpeg(raw_bytes: &[u8]) -> Option<DynamicImage> {
 
     candidates.sort_by_key(|&(s, e)| std::cmp::Reverse(e - s));
 
-    let mut best_img: Option<(u64, DynamicImage)> = None;
+    let mut best_img: Option<(u64, DynamicImage, &[u8])> = None;
     for (start, end) in candidates.into_iter().take(24) {
-        if let Some((best_area, _)) = &best_img {
+        if let Some((best_area, _, _)) = &best_img {
             // Heuristic early exit if already found a large >= 640px preview
             if *best_area >= 640 * 480 && (end - start) < 64 * 1024 {
                 break;
             }
         }
-        if let Ok(decoded) = image::load_from_memory_with_format(
-            &raw_bytes[start..end],
-            image::ImageFormat::Jpeg,
-        ) {
+        let slice = &raw_bytes[start..end];
+        if let Ok(decoded) = image::load_from_memory_with_format(slice, image::ImageFormat::Jpeg) {
             let (w, h) = decoded.dimensions();
             if w >= 32 && h >= 32 {
                 let area = (w as u64) * (h as u64);
-                if best_img.as_ref().map(|(a, _)| area > *a).unwrap_or(true) {
-                    best_img = Some((area, decoded));
+                if best_img.as_ref().map(|(a, _, _)| area > *a).unwrap_or(true) {
+                    best_img = Some((area, decoded, slice));
                     if area >= 1024 * 680 {
                         break;
                     }
@@ -296,7 +337,7 @@ pub fn extract_largest_embedded_jpeg(raw_bytes: &[u8]) -> Option<DynamicImage> {
         }
     }
 
-    best_img.map(|(_, img)| img)
+    best_img.map(|(_, img, slice)| (img, slice))
 }
 
 #[cfg(test)]
@@ -340,5 +381,95 @@ mod tests {
         extract_raw_thumbnail(&fake_raw, &out_thumb, 256).unwrap();
         let decoded = image::open(&out_thumb).unwrap();
         assert_eq!(decoded.width(), 256);
+    }
+
+    #[test]
+    fn test_apply_exif_orientation_all_tags() {
+        // 4x2 asymmetric image with distinct corner pixels
+        let mut img = RgbImage::new(4, 2);
+        img.put_pixel(0, 0, Rgb([255, 0, 0])); // top-left = red
+        img.put_pixel(3, 0, Rgb([0, 255, 0])); // top-right = green
+        img.put_pixel(0, 1, Rgb([0, 0, 255])); // bottom-left = blue
+        img.put_pixel(3, 1, Rgb([255, 255, 0])); // bottom-right = yellow
+        let dyn_img = DynamicImage::ImageRgb8(img);
+
+        assert_eq!(apply_exif_orientation(dyn_img.clone(), 1).dimensions(), (4, 2));
+        assert_eq!(apply_exif_orientation(dyn_img.clone(), 2).dimensions(), (4, 2));
+        assert_eq!(apply_exif_orientation(dyn_img.clone(), 3).dimensions(), (4, 2));
+        assert_eq!(apply_exif_orientation(dyn_img.clone(), 4).dimensions(), (4, 2));
+
+        let o5 = apply_exif_orientation(dyn_img.clone(), 5).to_rgb8();
+        assert_eq!(o5.dimensions(), (2, 4));
+        assert_eq!(*o5.get_pixel(0, 0), Rgb([255, 0, 0])); // transpose: (0,0)->(0,0)
+        assert_eq!(*o5.get_pixel(1, 0), Rgb([0, 0, 255])); // transpose: (0,1)->(1,0)
+
+        let o6 = apply_exif_orientation(dyn_img.clone(), 6).to_rgb8();
+        assert_eq!(o6.dimensions(), (2, 4));
+        assert_eq!(*o6.get_pixel(1, 0), Rgb([255, 0, 0])); // 90 CW: (0,0)->(1,0)
+        assert_eq!(*o6.get_pixel(0, 0), Rgb([0, 0, 255])); // 90 CW: (0,1)->(0,0)
+
+        let o7 = apply_exif_orientation(dyn_img.clone(), 7).to_rgb8();
+        assert_eq!(o7.dimensions(), (2, 4));
+        assert_eq!(*o7.get_pixel(0, 0), Rgb([255, 255, 0])); // transverse: (3,1)->(0,0)
+
+        let o8 = apply_exif_orientation(dyn_img, 8).to_rgb8();
+        assert_eq!(o8.dimensions(), (2, 4));
+        assert_eq!(*o8.get_pixel(0, 3), Rgb([255, 0, 0])); // 270 CW: (0,0)->(0,3)
+    }
+
+    #[test]
+    fn test_orient_preview_avoids_double_rotation() {
+        // Already portrait preview (100x200) with RAW tag 6 must NOT rotate back to landscape
+        let portrait = DynamicImage::ImageRgb8(RgbImage::new(100, 200));
+        let res = orient_preview_image(portrait, None, 6);
+        assert_eq!(res.dimensions(), (100, 200));
+
+        // Landscape preview (200x100) with RAW tag 6 MUST rotate to portrait (100x200)
+        let landscape = DynamicImage::ImageRgb8(RgbImage::new(200, 100));
+        let res = orient_preview_image(landscape, None, 6);
+        assert_eq!(res.dimensions(), (100, 200));
+    }
+
+    #[test]
+    fn test_extract_raw_thumbnail_applies_tiff_orientation_6() {
+        let dir = tempdir().unwrap();
+        let fake_raw = dir.path().join("DSC02077.ARW");
+
+        // Build a landscape 320x240 embedded JPEG preview
+        let img = RgbImage::from_pixel(320, 240, Rgb([100, 150, 200]));
+        let mut jpeg_buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg_buf, 90)
+            .encode(img.as_raw(), 320, 240, image::ExtendedColorType::Rgb8)
+            .unwrap();
+
+        // Little-endian TIFF header + IFD0 with 1 entry: Orientation (0x0112) = 6 (SHORT)
+        let mut container = vec![
+            0x49, 0x49, // "II" little-endian
+            0x2A, 0x00, // TIFF magic 42
+            0x08, 0x00, 0x00, 0x00, // IFD0 offset = 8
+            0x01, 0x00, // 1 IFD entry
+            0x12, 0x01, // Tag = 0x0112 (Orientation)
+            0x03, 0x00, // Type = SHORT
+            0x01, 0x00, 0x00, 0x00, // Count = 1
+            0x06, 0x00, 0x00, 0x00, // Value = 6 (Rotate 90 CW)
+            0x00, 0x00, 0x00, 0x00, // Next IFD offset = 0
+        ];
+        container.extend_from_slice(&[0u8; 256]);
+        container.extend_from_slice(&jpeg_buf);
+        std::fs::write(&fake_raw, &container).unwrap();
+
+        assert_eq!(read_exif_orientation(&fake_raw), 6);
+
+        let out_thumb = dir.path().join("thumb_oriented.jpg");
+        extract_raw_thumbnail(&fake_raw, &out_thumb, 256).unwrap();
+        let decoded = image::open(&out_thumb).unwrap();
+        // Original 320x240 rotated 90 CW -> 240x320, resized to max_dim=256 -> 192x256
+        assert!(
+            decoded.height() > decoded.width(),
+            "expected portrait output, got {}x{}",
+            decoded.width(),
+            decoded.height()
+        );
+        assert_eq!(decoded.height(), 256);
     }
 }

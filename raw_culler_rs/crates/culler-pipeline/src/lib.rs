@@ -1,6 +1,6 @@
 //! 5-Phase Local RAW Culling Pipeline (`culler-pipeline`):
 //! 1. `ingest`   — Recursive RAW scan, fast BLAKE2 hash, EXIF, LibRaw embedded JPEG preview cache
-//! 2. `classify` — Zero-shot CLIP/SigLIP classification (`portrait, paysage, animalier, autre`) + L2 BLOB
+//! 2. `classify` — Zero-shot CLIP/SigLIP classification (`portrait, landscape, wildlife, other`) + L2 BLOB
 //! 3. `cluster`  — HDBSCAN/DBSCAN subject clustering -> InsightFace portrait refinement -> DINOv2 + pHash poses
 //! 4. `score`    — Laplacian sharpness, luminance histogram exposure, MediaPipe Face Mesh eye sharpness & EAR
 //! 5. `export`   — Non-destructive `out/<category>/<subject>/` hardlinks/symlinks/copies + Adobe `.xmp` sidecars

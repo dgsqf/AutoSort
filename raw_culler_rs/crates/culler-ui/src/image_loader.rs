@@ -53,7 +53,8 @@ fn decode_rgba_buffer(path: &Path, max_dim: u32) -> Option<SharedPixelBuffer<Rgb
     if !path.is_file() {
         return None;
     }
-    let img = image::open(path).ok()?;
+    let orientation = culler_raw::read_exif_orientation(path);
+    let img = culler_raw::apply_exif_orientation(image::open(path).ok()?, orientation);
     let (w, h) = img.dimensions();
     let resized = if max_dim > 0 && w.max(h) > max_dim {
         img.resize(max_dim, max_dim, FilterType::Triangle)

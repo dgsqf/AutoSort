@@ -3,11 +3,12 @@
 //! text embeddings for `portrait`, `landscape`, `wildlife`, `other`, explicitly `drop(session)`
 //! to release RAM, and persists `photo_type`, `type_confidence`, and embedding BLOBs to SQLite.
 
+use crate::color_grade::auto_neutral_grade;
 use culler_core::{AppConfig, Category, CullerError, PhotoStatus, PipelinePhase, Result};
 use culler_db::Database;
 use culler_models::ModelsManager;
+use image::DynamicImage;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
@@ -22,7 +23,7 @@ pub fn run_classify_phase(
     photoshoot_id: i64,
     db: &Database,
     models_manager: &ModelsManager,
-    _config: &AppConfig,
+    config: &AppConfig,
     cancel_token: &AtomicBool,
     mut on_progress: impl FnMut(PipelinePhase, usize, usize, &str, Option<String>),
 ) -> Result<ClassifyStats> {
@@ -58,13 +59,24 @@ pub fn run_classify_phase(
                 continue;
             };
 
-            let img = match image::open(Path::new(thumb_path)) {
+            // CLIP ViT-B/32 resizes to 224x224; decode the fast 1024px thumb instead of full-res.
+            let img = match image::open(thumb_path) {
                 Ok(im) => im,
                 Err(e) => {
-                    warn!("Failed to decode cached thumbnail '{}': {}", thumb_path, e);
+                    warn!(
+                        "Failed to decode analysis image '{}': {}",
+                        thumb_path,
+                        e
+                    );
                     stats.failed += 1;
                     continue;
                 }
+            };
+
+            let img = if config.scoring.enable_auto_neutral_grade_for_embeddings {
+                DynamicImage::ImageRgb8(auto_neutral_grade(&img.to_rgb8()))
+            } else {
+                img
             };
 
             let (emb, category, confidence) =

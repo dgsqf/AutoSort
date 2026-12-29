@@ -225,6 +225,8 @@ pub struct PhotoRecord {
     pub sharpness_eyes: Option<f32>,
     pub ear_score: Option<f32>,
     pub exposure_score: Option<f32>,
+    pub highlight_clip_ratio: Option<f32>,
+    pub shadow_clip_ratio: Option<f32>,
     pub final_score: Option<f32>,
     pub rank_in_pose: Option<i32>,
     pub xmp_rating: Option<i32>,
@@ -233,6 +235,7 @@ pub struct PhotoRecord {
     pub status: PhotoStatus,
     pub subject_name: Option<String>,
     pub pose_name: Option<String>,
+    pub face_mesh_json: Option<String>,
 }
 
 impl PhotoRecord {
@@ -286,6 +289,23 @@ pub struct EyeLandmarksResult {
     pub left_ear: Option<f32>,
     pub right_ear: Option<f32>,
     pub mean_ear: Option<f32>,
+    #[serde(default)]
+    pub landmarks_norm: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub face_bbox_norm: Option<[f32; 4]>,
+    #[serde(default)]
+    pub left_eye_bbox_norm: Option<[f32; 4]>,
+    #[serde(default)]
+    pub right_eye_bbox_norm: Option<[f32; 4]>,
+}
+
+/// Exposure and highlight/shadow clipping metrics computed on the original ungraded image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExposureMetrics {
+    pub highlight_clip_ratio: f32,
+    pub shadow_clip_ratio: f32,
+    pub mean_luma: f32,
+    pub exposure_score: f32,
 }
 
 /// Computed per-photo technical quality metrics (0.0 - 100.0).
@@ -293,6 +313,8 @@ pub struct EyeLandmarksResult {
 pub struct PhotoTechnicalMetrics {
     pub sharpness_global: f32,
     pub exposure_score: f32,
+    pub highlight_clip_ratio: f32,
+    pub shadow_clip_ratio: f32,
     pub sharpness_eyes: Option<f32>,
     pub ear_score: Option<f32>,
     pub eyes_closed: bool,

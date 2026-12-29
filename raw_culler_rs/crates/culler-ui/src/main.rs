@@ -4,6 +4,7 @@
 
 mod controller;
 mod image_loader;
+mod loupe_viz;
 
 slint::include_modules!();
 

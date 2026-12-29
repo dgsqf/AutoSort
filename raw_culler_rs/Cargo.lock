@@ -1173,6 +1173,7 @@ dependencies = [
  "culler-raw",
  "image",
  "imageproc",
+ "serde_json",
  "tempfile",
  "tracing",
 ]
@@ -1206,6 +1207,7 @@ dependencies = [
  "culler-raw",
  "image",
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",

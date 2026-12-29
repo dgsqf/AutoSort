@@ -12,8 +12,8 @@ pub use config::{
 pub use error::{CullerError, Result};
 pub use models::{
     ArtifactCheckState, ArtifactStatusReport, Category, CategoryCountSummary, ExifMetadata,
-    EyeLandmarksResult, ModelArtifactSpec, ModelManifest, PhotoRecord, PhotoStatus,
-    PhotoTechnicalMetrics, PhotoshootCategoriesOverview, PhotoshootRecord, PhotoshootSources,
-    PhotoshootStatus, PipelinePhase, PipelineProgress, PoseRecord, PoseWithPhotos,
-    SubjectDetailView, SubjectRecord,
+    ExposureMetrics, EyeLandmarksResult, ModelArtifactSpec, ModelManifest, PhotoRecord,
+    PhotoStatus, PhotoTechnicalMetrics, PhotoshootCategoriesOverview, PhotoshootRecord,
+    PhotoshootSources, PhotoshootStatus, PipelinePhase, PipelineProgress, PoseRecord,
+    PoseWithPhotos, SubjectDetailView, SubjectRecord,
 };

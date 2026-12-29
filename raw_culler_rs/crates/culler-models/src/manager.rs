@@ -221,10 +221,6 @@ impl ModelsManager {
         }
     }
 
-    pub fn is_mock(&self) -> bool {
-        self.mock_models
-    }
-
     pub fn active_model_name(&self) -> Option<&'static str> {
         self.active_slot.lock().ok().and_then(|g| *g)
     }
@@ -1248,13 +1244,28 @@ impl FaceMeshSessionGuard {
         let right_ear = compute_ear_from_6pts(&right_pts);
         let mean_ear = 0.5 * (left_ear + right_ear);
 
+        let wf = w.max(1) as f32;
+        let hf = h.max(1) as f32;
+        let mut landmarks_norm = Vec::with_capacity(468);
+        for i in 0..468 {
+            let (px, py) = pt_at(i);
+            landmarks_norm.push([(px / wf).clamp(0.0, 1.0), (py / hf).clamp(0.0, 1.0)]);
+        }
+
+        let left_eye_bbox = points_to_padded_bbox(&left_pts, w, h);
+        let right_eye_bbox = points_to_padded_bbox(&right_pts, w, h);
+
         Ok(EyeLandmarksResult {
             face_detected: true,
-            left_eye_bbox: Some(points_to_padded_bbox(&left_pts, w, h)),
-            right_eye_bbox: Some(points_to_padded_bbox(&right_pts, w, h)),
+            left_eye_bbox: Some(left_eye_bbox),
+            right_eye_bbox: Some(right_eye_bbox),
             left_ear: Some(left_ear),
             right_ear: Some(right_ear),
             mean_ear: Some(mean_ear),
+            landmarks_norm,
+            face_bbox_norm: Some(bbox_to_norm((fx1, fy1, fx2, fy2), w, h)),
+            left_eye_bbox_norm: Some(bbox_to_norm(left_eye_bbox, w, h)),
+            right_eye_bbox_norm: Some(bbox_to_norm(right_eye_bbox, w, h)),
         })
     }
 }
@@ -1268,6 +1279,17 @@ impl Drop for FaceMeshSessionGuard {
             drop(mesh);
         }
     }
+}
+
+fn bbox_to_norm(bbox: (u32, u32, u32, u32), img_w: u32, img_h: u32) -> [f32; 4] {
+    let wf = img_w.max(1) as f32;
+    let hf = img_h.max(1) as f32;
+    [
+        (bbox.0 as f32 / wf).clamp(0.0, 1.0),
+        (bbox.1 as f32 / hf).clamp(0.0, 1.0),
+        (bbox.2 as f32 / wf).clamp(0.0, 1.0),
+        (bbox.3 as f32 / hf).clamp(0.0, 1.0),
+    ]
 }
 
 fn points_to_padded_bbox(pts: &[(f32, f32); 6], img_w: u32, img_h: u32) -> (u32, u32, u32, u32) {
@@ -1352,7 +1374,7 @@ fn mock_clip_visual_embedding(
         .any(|k| low.contains(k))
     {
         0
-    } else if ["landscape", "landscape", "mountain", "nature", "sea"]
+    } else if ["landscape", "mountain", "nature", "sea"]
         .iter()
         .any(|k| low.contains(k))
     {
@@ -1362,7 +1384,7 @@ fn mock_clip_visual_embedding(
         .any(|k| low.contains(k))
     {
         2
-    } else if ["other", "other", "object", "misc"]
+    } else if ["other", "object", "misc"]
         .iter()
         .any(|k| low.contains(k))
     {
@@ -1507,6 +1529,74 @@ fn mock_analyze_eyes(img: &DynamicImage, low_name: &str) -> EyeLandmarksResult {
         0.27
     };
 
+    let face_bbox_norm = bbox_to_norm((fx1, fy1, fx2, fy2), w, h);
+    let left_eye_bbox_norm = bbox_to_norm(left_bbox, w, h);
+    let right_eye_bbox_norm = bbox_to_norm(right_bbox, w, h);
+
+    // Build deterministic normalized face contour, eyebrows, eyes, nose, and mouth landmarks
+    let [fnx1, fny1, fnx2, fny2] = face_bbox_norm;
+    let fcx = 0.5 * (fnx1 + fnx2);
+    let fcy = 0.5 * (fny1 + fny2);
+    let frx = 0.48 * (fnx2 - fnx1);
+    let fry = 0.49 * (fny2 - fny1);
+    let mut landmarks_norm = Vec::with_capacity(64);
+
+    // Face oval (24 pts)
+    for i in 0..24 {
+        let angle = (i as f32 / 24.0) * std::f32::consts::TAU;
+        landmarks_norm.push([
+            (fcx + frx * angle.cos()).clamp(0.0, 1.0),
+            (fcy + fry * angle.sin()).clamp(0.0, 1.0),
+        ]);
+    }
+
+    // Eye contours (8 pts each, vertical opening reflects EAR)
+    let eye_open_scale = (ear / 0.27_f32).clamp(0.25, 1.2);
+    for eye_box in [left_eye_bbox_norm, right_eye_bbox_norm] {
+        let ecx = 0.5 * (eye_box[0] + eye_box[2]);
+        let ecy = 0.5 * (eye_box[1] + eye_box[3]);
+        let erx = 0.36 * (eye_box[2] - eye_box[0]);
+        let ery = 0.26 * (eye_box[3] - eye_box[1]) * eye_open_scale;
+        for i in 0..8 {
+            let angle = (i as f32 / 8.0) * std::f32::consts::TAU;
+            landmarks_norm.push([
+                (ecx + erx * angle.cos()).clamp(0.0, 1.0),
+                (ecy + ery * angle.sin()).clamp(0.0, 1.0),
+            ]);
+        }
+        // Eyebrow arc (5 pts)
+        let brow_y = eye_box[1] - 0.18 * (eye_box[3] - eye_box[1]);
+        for i in 0..5 {
+            let t = i as f32 / 4.0;
+            let bx = eye_box[0] + (eye_box[2] - eye_box[0]) * (0.1 + 0.8 * t);
+            let arch = (std::f32::consts::PI * t).sin() * 0.03 * (fny2 - fny1);
+            landmarks_norm.push([bx.clamp(0.0, 1.0), (brow_y - arch).clamp(0.0, 1.0)]);
+        }
+    }
+
+    // Nose bridge and base (5 pts)
+    let nose_top_y = fny1 + 0.36 * (fny2 - fny1);
+    let nose_tip_y = fny1 + 0.62 * (fny2 - fny1);
+    for i in 0..3 {
+        let t = i as f32 / 2.0;
+        landmarks_norm.push([fcx, (nose_top_y + (nose_tip_y - nose_top_y) * t).clamp(0.0, 1.0)]);
+    }
+    let nw = 0.08 * (fnx2 - fnx1);
+    landmarks_norm.push([(fcx - nw).clamp(0.0, 1.0), (nose_tip_y + 0.02 * (fny2 - fny1)).clamp(0.0, 1.0)]);
+    landmarks_norm.push([(fcx + nw).clamp(0.0, 1.0), (nose_tip_y + 0.02 * (fny2 - fny1)).clamp(0.0, 1.0)]);
+
+    // Mouth contour (10 pts)
+    let mcy = fny1 + 0.76 * (fny2 - fny1);
+    let mrx = 0.22 * (fnx2 - fnx1);
+    let mry = 0.05 * (fny2 - fny1);
+    for i in 0..10 {
+        let angle = (i as f32 / 10.0) * std::f32::consts::TAU;
+        landmarks_norm.push([
+            (fcx + mrx * angle.cos()).clamp(0.0, 1.0),
+            (mcy + mry * angle.sin()).clamp(0.0, 1.0),
+        ]);
+    }
+
     EyeLandmarksResult {
         face_detected: true,
         left_eye_bbox: Some(left_bbox),
@@ -1514,6 +1604,10 @@ fn mock_analyze_eyes(img: &DynamicImage, low_name: &str) -> EyeLandmarksResult {
         left_ear: Some(ear),
         right_ear: Some(ear),
         mean_ear: Some(ear),
+        landmarks_norm,
+        face_bbox_norm: Some(face_bbox_norm),
+        left_eye_bbox_norm: Some(left_eye_bbox_norm),
+        right_eye_bbox_norm: Some(right_eye_bbox_norm),
     }
 }
 

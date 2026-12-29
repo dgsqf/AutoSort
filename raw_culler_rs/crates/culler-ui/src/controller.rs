@@ -3,25 +3,32 @@
 //! `slint::invoke_from_event_loop`), in-app drag-and-drop, keyboard navigation, undo stack,
 //! destructive-action confirmations, and SQLite-persisted manual corrections & rejections.
 
-use crate::image_loader::ThumbnailMemoryCache;
+use crate::image_loader::{ThumbnailMemoryCache, LOUPE_HIGHRES_MAX_DIM};
+use crate::loupe_viz::{
+    self, GuideMode, HistogramMode, LoupeBaseMode, LoupeVizConfig, PeakingSensitivity,
+    WaveformMode, EAR_CLOSED_THRESHOLD,
+};
 use crate::{
     MainWindow, UiCategoryItem, UiPhotoCard, UiPhotoRow, UiPhotoshoot, UiPoseRow, UiSourceEntry,
     UiSubjectCard, UiSubjectRow, UiTargetOption,
 };
 use chrono::{DateTime, Local, Utc};
 use culler_core::{
-    AppConfig, Category, CullerError, ExportLinkMode, PhotoRecord, PhotoshootSources,
-    PipelinePhase, PipelineProgress, RAW_EXTENSIONS,
+    AppConfig, Category, CullerError, ExportLinkMode, EyeLandmarksResult, PhotoRecord,
+    PhotoshootSources, PipelinePhase, PipelineProgress, RAW_EXTENSIONS,
 };
 use culler_db::Database;
 use culler_models::{ensure_models_ready_async, ModelManagerEvent, ModelsManager};
-use culler_pipeline::{run_export_phase, run_full_pipeline};
-use slint::{ComponentHandle, Model, VecModel};
+use culler_pipeline::{
+    color_grade::auto_neutral_grade, graded_thumb_path, run_export_phase, run_full_pipeline,
+};
+use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbImage, RgbaImage};
+use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
@@ -39,6 +46,10 @@ enum UndoEntry {
     },
     RenameSubject {
         subject_id: i64,
+        old_name: String,
+    },
+    RenamePose {
+        pose_id: i64,
         old_name: String,
     },
     ChangeSubjectCategory {
@@ -75,6 +86,237 @@ enum DragPayload {
     Subject { id: i64, label: String },
 }
 
+/// Sticky in-session state for the Loupe Visualization Suite.
+struct LoupeSessionState {
+    viz_cfg: LoupeVizConfig,
+    show_rail: bool,
+    photo_id: i64,
+    use_graded: bool,
+    has_distinct_graded: bool,
+    original: Option<Arc<RgbaImage>>,
+    graded: Option<Arc<RgbaImage>>,
+    face_mesh: Option<EyeLandmarksResult>,
+    face_mesh_checked_ids: HashSet<i64>,
+    face_mesh_loading: bool,
+    eye_sharpness: Option<f32>,
+}
+
+impl Default for LoupeSessionState {
+    fn default() -> Self {
+        Self {
+            viz_cfg: LoupeVizConfig::default(),
+            show_rail: false,
+            photo_id: 0,
+            use_graded: true,
+            has_distinct_graded: false,
+            original: None,
+            graded: None,
+            face_mesh: None,
+            face_mesh_checked_ids: HashSet::new(),
+            face_mesh_loading: false,
+            eye_sharpness: None,
+        }
+    }
+}
+
+struct LoupeRenderJob {
+    gen: u64,
+    pid: i64,
+    orig: Arc<RgbaImage>,
+    graded: Arc<RgbaImage>,
+    use_graded: bool,
+    fm: Option<EyeLandmarksResult>,
+    cfg: LoupeVizConfig,
+    show_rail: bool,
+    gpu_split: bool,
+    scopes_only: bool,
+}
+
+/// Single-thread coalescing worker for Loupe compositing & scopes.
+/// New jobs overwrite the pending slot (latest-wins) so rapid split drags or
+/// slider adjustments never spawn unbounded OS threads or OOM.
+struct LoupeRenderWorker {
+    slot: Arc<(Mutex<Option<LoupeRenderJob>>, Condvar)>,
+}
+
+impl LoupeRenderWorker {
+    fn spawn(ui_weak: slint::Weak<MainWindow>, gen_ref: Arc<AtomicU64>) -> Self {
+        let slot: Arc<(Mutex<Option<LoupeRenderJob>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let slot_bg = Arc::clone(&slot);
+
+        std::thread::Builder::new()
+            .name("loupe-render".into())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let (lock, cvar) = &*slot_bg;
+                        let mut guard = lock.lock().unwrap();
+                        while guard.is_none() {
+                            guard = cvar.wait(guard).unwrap();
+                        }
+                        guard.take().unwrap()
+                    };
+
+                    if gen_ref.load(Ordering::Relaxed) != job.gen {
+                        continue;
+                    }
+
+                    let use_gpu_split = job.gpu_split;
+                    let composite_opt: Option<RgbaImage> = if job.scopes_only {
+                        None
+                    } else if use_gpu_split {
+                        None
+                    } else {
+                        Some(loupe_viz::render_loupe_frame(
+                            &job.orig,
+                            &job.graded,
+                            job.use_graded,
+                            job.fm.as_ref(),
+                            &job.cfg,
+                        ))
+                    };
+
+                    if gen_ref.load(Ordering::Relaxed) != job.gen {
+                        continue;
+                    }
+
+                    let scopes = if job.show_rail {
+                        let split_buf;
+                        let source_for_scopes: &RgbaImage = match job.cfg.base_mode {
+                            LoupeBaseMode::BeforeAfterSplit => {
+                                split_buf = loupe_viz::build_split_source(
+                                    &job.orig,
+                                    &job.graded,
+                                    job.cfg.split_ratio,
+                                );
+                                &split_buf
+                            }
+                            _ => {
+                                if job.use_graded {
+                                    &job.graded
+                                } else {
+                                    &job.orig
+                                }
+                            }
+                        };
+                        let (hist_img, hist_stats) = loupe_viz::render_histogram(
+                            source_for_scopes,
+                            job.cfg.histogram_mode,
+                            240,
+                            108,
+                            job.cfg.zebra_highlight_thresh,
+                            job.cfg.zebra_shadow_thresh,
+                        );
+                        let wave_img = loupe_viz::render_waveform(
+                            source_for_scopes,
+                            job.cfg.waveform_mode,
+                            240,
+                            108,
+                        );
+                        let pip_src: &RgbaImage = if job.use_graded {
+                            &job.graded
+                        } else {
+                            &job.orig
+                        };
+                        let eye_pip = loupe_viz::render_eye_pip(pip_src, job.fm.as_ref(), 240, 112);
+                        Some((hist_img, hist_stats, wave_img, eye_pip))
+                    } else {
+                        None
+                    };
+
+                    if gen_ref.load(Ordering::Relaxed) != job.gen {
+                        continue;
+                    }
+
+                    let ui_w = ui_weak.clone();
+                    let gen_check = Arc::clone(&gen_ref);
+                    let job_gen = job.gen;
+                    let pid = job.pid;
+                    let orig_for_gpu = if use_gpu_split && !job.scopes_only {
+                        Some(Arc::clone(&job.orig))
+                    } else {
+                        None
+                    };
+                    let graded_for_gpu = if use_gpu_split && !job.scopes_only {
+                        Some(Arc::clone(&job.graded))
+                    } else {
+                        None
+                    };
+                    let scopes_only = job.scopes_only;
+
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if gen_check.load(Ordering::Relaxed) != job_gen {
+                            return;
+                        }
+                        let Some(ui) = ui_w.upgrade() else {
+                            return;
+                        };
+                        if !ui.get_show_loupe_modal() || ui.get_loupe_primary().id as i64 != pid {
+                            return;
+                        }
+
+                        if !scopes_only {
+                            if use_gpu_split {
+                                if let (Some(o), Some(g)) = (orig_for_gpu, graded_for_gpu) {
+                                    ui.set_loupe_display_image(
+                                        AppController::rgba_to_slint_image(&o),
+                                    );
+                                    ui.set_loupe_split_right_image(
+                                        AppController::rgba_to_slint_image(&g),
+                                    );
+                                    ui.set_loupe_use_gpu_split(true);
+                                    ui.set_loupe_has_display_image(true);
+                                }
+                            } else if let Some(composite) = composite_opt {
+                                ui.set_loupe_use_gpu_split(false);
+                                ui.set_loupe_display_image(AppController::rgba_to_slint_image(
+                                    &composite,
+                                ));
+                                ui.set_loupe_has_display_image(true);
+                            }
+                        }
+
+                        if let Some((hist_img, hist_stats, wave_img, eye_pip)) = scopes {
+                            ui.set_loupe_histogram_image(AppController::rgba_to_slint_image(
+                                &hist_img,
+                            ));
+                            ui.set_loupe_has_histogram(true);
+                            ui.set_loupe_hist_hi_clip_text(
+                                format!("{:.1}%", hist_stats.highlight_clip_pct).into(),
+                            );
+                            ui.set_loupe_hist_lo_clip_text(
+                                format!("{:.1}%", hist_stats.shadow_clip_pct).into(),
+                            );
+                            ui.set_loupe_waveform_image(AppController::rgba_to_slint_image(
+                                &wave_img,
+                            ));
+                            ui.set_loupe_has_waveform(true);
+                            if let Some(pip) = eye_pip {
+                                ui.set_loupe_eye_pip_image(AppController::rgba_to_slint_image(
+                                    &pip,
+                                ));
+                                ui.set_loupe_has_eye_pip(true);
+                            } else {
+                                ui.set_loupe_has_eye_pip(false);
+                            }
+                        }
+                    });
+                }
+            })
+            .expect("spawn loupe-render worker thread");
+
+        Self { slot }
+    }
+
+    fn submit(&self, job: LoupeRenderJob) {
+        let (lock, cvar) = &*self.slot;
+        let mut guard = lock.lock().unwrap();
+        *guard = Some(job);
+        cvar.notify_one();
+    }
+}
+
 pub struct AppController {
     db: Database,
     config: Mutex<AppConfig>,
@@ -86,14 +328,18 @@ pub struct AppController {
     picked_folders: Mutex<Vec<PathBuf>>,
     picked_out_dir: Mutex<Option<PathBuf>>,
     selected_photos: Mutex<HashSet<i64>>,
+    last_selected_photo_id: Mutex<Option<i64>>,
     focused_photo_id: Mutex<Option<i64>>,
     focused_subject_id: Mutex<Option<i64>>,
-    last_clicked_photo_id: Mutex<Option<i64>>,
     undo_stack: Mutex<Vec<UndoEntry>>,
     pending_confirm: Mutex<Option<PendingConfirm>>,
     drag_item: Mutex<Option<DragPayload>>,
     toast_gen: Arc<AtomicU64>,
     import_thumb_gen: Arc<AtomicU64>,
+    loupe_highres_gen: Arc<AtomicU64>,
+    loupe_render_gen: Arc<AtomicU64>,
+    loupe_worker: LoupeRenderWorker,
+    loupe_state: Mutex<LoupeSessionState>,
     drag_hover_gen: Arc<AtomicU64>,
     drag_hover_cat: Mutex<String>,
     cancel_token: Mutex<Option<Arc<AtomicBool>>>,
@@ -115,25 +361,33 @@ impl AppController {
         }
         window.set_can_undo(false);
 
+        let ui_weak = window.as_weak();
+        let loupe_render_gen = Arc::new(AtomicU64::new(0));
+        let loupe_worker = LoupeRenderWorker::spawn(ui_weak.clone(), Arc::clone(&loupe_render_gen));
+
         let ctrl = Arc::new(Self {
             db,
             config: Mutex::new(config),
             models_manager,
             rt_handle,
-            ui_weak: window.as_weak(),
+            ui_weak,
             thumbs: ThumbnailMemoryCache::new(),
             picked_entries: Mutex::new(Vec::new()),
             picked_folders: Mutex::new(Vec::new()),
             picked_out_dir: Mutex::new(None),
             selected_photos: Mutex::new(HashSet::new()),
+            last_selected_photo_id: Mutex::new(None),
             focused_photo_id: Mutex::new(None),
             focused_subject_id: Mutex::new(None),
-            last_clicked_photo_id: Mutex::new(None),
             undo_stack: Mutex::new(Vec::new()),
             pending_confirm: Mutex::new(None),
             drag_item: Mutex::new(None),
             toast_gen: Arc::new(AtomicU64::new(0)),
             import_thumb_gen: Arc::new(AtomicU64::new(0)),
+            loupe_highres_gen: Arc::new(AtomicU64::new(0)),
+            loupe_render_gen,
+            loupe_worker,
+            loupe_state: Mutex::new(LoupeSessionState::default()),
             drag_hover_gen: Arc::new(AtomicU64::new(0)),
             drag_hover_cat: Mutex::new(String::new()),
             cancel_token: Mutex::new(None),
@@ -266,6 +520,15 @@ impl AppController {
                 }
                 Err(e) => self.report_db_err("Could not undo rename", e),
             },
+            UndoEntry::RenamePose { pose_id, old_name } => {
+                match self.db.rename_pose(pose_id, &old_name) {
+                    Ok(()) => {
+                        self.show_toast(format!("Undid rename (restored \"{old_name}\")"), false);
+                        self.refresh_current_subject_poses();
+                    }
+                    Err(e) => self.report_db_err("Could not undo pose/angle rename", e),
+                }
+            }
             UndoEntry::ChangeSubjectCategory {
                 subject_id,
                 old_category,
@@ -391,6 +654,106 @@ impl AppController {
     fn chunk_rows<T: Clone>(items: Vec<T>, cols: usize) -> Vec<Vec<T>> {
         let step = cols.max(1);
         items.chunks(step).map(|c| c.to_vec()).collect()
+    }
+
+    fn plural_photo(count: usize) -> &'static str {
+        if count == 1 {
+            "photo"
+        } else {
+            "photos"
+        }
+    }
+
+    fn plural_file(count: usize) -> &'static str {
+        if count == 1 {
+            "file"
+        } else {
+            "files"
+        }
+    }
+
+    fn plural_sidecar(count: usize) -> &'static str {
+        if count == 1 {
+            "sidecar"
+        } else {
+            "sidecars"
+        }
+    }
+
+    fn sharpness_band(score: f32) -> &'static str {
+        if score >= 75.0 {
+            "Very Sharp"
+        } else if score >= 50.0 {
+            "Sharp"
+        } else if score >= 25.0 {
+            "Soft"
+        } else {
+            "Blurry"
+        }
+    }
+
+    fn exposure_band(score: f32) -> &'static str {
+        if score >= 80.0 {
+            "Balanced"
+        } else if score >= 55.0 {
+            "Good"
+        } else if score >= 30.0 {
+            "Uneven"
+        } else {
+            "Clipped"
+        }
+    }
+
+    fn format_exif_summary(p: &PhotoRecord) -> String {
+        let exif = p.parsed_exif();
+        let mut exif_parts = Vec::new();
+        if let Some(fl) = exif.focal_length {
+            exif_parts.push(format!("{fl:.0}mm"));
+        }
+        if let Some(ap) = exif.aperture {
+            exif_parts.push(format!("f/{ap:.1}"));
+        }
+        if let Some(ss) = exif.shutter_speed {
+            exif_parts.push(format!("{ss}s"));
+        }
+        if let Some(iso) = exif.iso {
+            exif_parts.push(format!("ISO {iso}"));
+        }
+        if exif_parts.is_empty() {
+            "EXIF --".to_string()
+        } else {
+            exif_parts.join(" · ")
+        }
+    }
+
+    fn format_loupe_caption(p: &PhotoRecord) -> String {
+        let mut parts = Vec::new();
+        match p.sharpness_global {
+            Some(s) => parts.push(format!("Sharpness: {s:.0} ({})", Self::sharpness_band(s))),
+            None => parts.push("Sharpness: --".to_string()),
+        }
+        let eyes_closed = p.ear_score.map(|e| e < 0.17).unwrap_or(false);
+        if eyes_closed {
+            if let Some(e) = p.sharpness_eyes {
+                parts.push(format!("Eyes: {e:.0} (Blink)"));
+            } else {
+                parts.push("Eyes: Blink".to_string());
+            }
+        } else if let Some(e) = p.sharpness_eyes {
+            parts.push(format!("Eyes: {e:.0} ({})", Self::sharpness_band(e)));
+        }
+        match p.exposure_score {
+            Some(ex) => parts.push(format!("Exposure: {ex:.0} ({})", Self::exposure_band(ex))),
+            None => parts.push("Exposure: --".to_string()),
+        }
+        if let (Some(hl), Some(sh)) = (p.highlight_clip_ratio, p.shadow_clip_ratio) {
+            parts.push(format!("HL: {:.0}% · SH: {:.0}%", hl * 100.0, sh * 100.0));
+        }
+        let exif = Self::format_exif_summary(p);
+        if exif != "EXIF --" {
+            parts.push(exif);
+        }
+        parts.join("  ·  ")
     }
 
     // =========================================================================
@@ -829,7 +1192,6 @@ impl AppController {
                 ui_entries.push(UiSourceEntry {
                     index: i as i32,
                     label: label.clone().into(),
-                    is_folder: false,
                     thumb,
                     has_thumb,
                 });
@@ -860,12 +1222,7 @@ impl AppController {
 
         if total == 0 {
             self.import_thumb_gen.fetch_add(1, Ordering::Relaxed);
-            ui.set_new_shoot_sources_summary("No photos selected yet.".into());
-        } else if total == 1 {
-            ui.set_new_shoot_sources_summary("1 photo ready".into());
-            self.spawn_import_thumbnails(paths_vec);
         } else {
-            ui.set_new_shoot_sources_summary(format!("{total} photos ready").into());
             self.spawn_import_thumbnails(paths_vec);
         }
     }
@@ -964,8 +1321,10 @@ impl AppController {
                         );
                         ctrl_done.show_toast(
                             format!(
-                                "Culled {} photos in {:.1}s",
-                                rep.score.scored_photos, rep.elapsed_secs
+                                "Culled {} {} in {:.1}s",
+                                rep.score.scored_photos,
+                                Self::plural_photo(rep.score.scored_photos),
+                                rep.elapsed_secs
                             ),
                             false,
                         );
@@ -1012,9 +1371,9 @@ impl AppController {
         };
 
         self.selected_photos.lock().unwrap().clear();
+        *self.last_selected_photo_id.lock().unwrap() = None;
         *self.focused_photo_id.lock().unwrap() = None;
         *self.focused_subject_id.lock().unwrap() = None;
-        *self.last_clicked_photo_id.lock().unwrap() = None;
         ui.set_selected_photo_count(0);
         ui.set_rename_request_subject_id(0);
         ui.set_current_shoot_id(shoot.id as i32);
@@ -1201,12 +1560,10 @@ impl AppController {
                 if cards.is_empty() && hide_rej {
                     None
                 } else {
-                    let len = cards.len() as i32;
                     Some(UiPoseRow {
                         id: pw.pose.id as i32,
                         name: Self::format_cluster_label(&pw.pose.name, detail.subject.category)
                             .into(),
-                        photo_count: len,
                         photos: Rc::new(VecModel::from(cards)).into(),
                     })
                 }
@@ -1278,11 +1635,21 @@ impl AppController {
             _ => self.refresh_explorer_sidebar_and_subjects(),
         }
         if ui.get_show_loupe_modal() {
-            let primary_id = ui.get_loupe_primary().id as i64;
+            let cur_loupe = ui.get_loupe_primary();
+            let primary_id = cur_loupe.id as i64;
             if primary_id > 0 {
                 match self.db.get_photo_by_id(primary_id) {
                     Ok(Some(rec)) => {
-                        ui.set_loupe_primary(self.photo_to_ui_card(&rec, true, true, 1024));
+                        let keep_highres = ui.get_loupe_is_highres();
+                        let use_auto_grade = ui.get_loupe_auto_grade();
+                        let mut card =
+                            self.photo_to_ui_card_with_grade(&rec, true, true, 1024, use_auto_grade);
+                        if keep_highres && cur_loupe.has_thumb {
+                            card.thumb = cur_loupe.thumb;
+                            card.has_thumb = true;
+                        }
+                        ui.set_loupe_primary(card);
+                        ui.set_loupe_caption(Self::format_loupe_caption(&rec).into());
                     }
                     Ok(None) => {}
                     Err(e) => self.report_db_err("Could not refresh loupe preview", e),
@@ -1298,37 +1665,41 @@ impl AppController {
         is_focused: bool,
         thumb_dim: u32,
     ) -> UiPhotoCard {
-        let (thumb, has_thumb) =
-            self.thumbs.load_slint_image(p.thumb_path.as_deref(), thumb_dim);
-        let exif = p.parsed_exif();
-        let mut exif_parts = Vec::new();
-        if let Some(fl) = exif.focal_length {
-            exif_parts.push(format!("{fl:.0}mm"));
-        }
-        if let Some(ap) = exif.aperture {
-            exif_parts.push(format!("f/{ap:.1}"));
-        }
-        if let Some(ss) = exif.shutter_speed {
-            exif_parts.push(format!("{ss}s"));
-        }
-        if let Some(iso) = exif.iso {
-            exif_parts.push(format!("ISO {iso}"));
-        }
-        let exif_summary = if exif_parts.is_empty() {
-            "EXIF --".to_string()
-        } else {
-            exif_parts.join(" · ")
-        };
+        let use_auto_grade = self
+            .config
+            .lock()
+            .map(|c| c.scoring.enable_auto_neutral_grade_for_thumbs)
+            .unwrap_or(true);
+        self.photo_to_ui_card_with_grade(p, is_selected, is_focused, thumb_dim, use_auto_grade)
+    }
 
+    fn photo_to_ui_card_with_grade(
+        &self,
+        p: &PhotoRecord,
+        is_selected: bool,
+        is_focused: bool,
+        thumb_dim: u32,
+        use_auto_grade: bool,
+    ) -> UiPhotoCard {
+        let graded_candidate = if use_auto_grade {
+            p.thumb_path
+                .as_deref()
+                .map(|tp| graded_thumb_path(std::path::Path::new(tp)))
+                .filter(|gp| gp.is_file())
+                .map(|gp| gp.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        let display_path = graded_candidate.as_deref().or(p.thumb_path.as_deref());
+        let (thumb, has_thumb) = self.thumbs.load_slint_image(display_path, thumb_dim);
+        let exif_summary = Self::format_exif_summary(p);
         let eyes_closed = p.ear_score.map(|e| e < 0.17).unwrap_or(false);
-        let is_winner = !p.is_rejected && p.rank_in_pose == Some(1) && p.xmp_rating == Some(5);
+        let is_manual_rating = p.manual_rating.is_some();
+        let rating = p.manual_rating.or(p.xmp_rating).unwrap_or(0).clamp(0, 5);
 
         UiPhotoCard {
             id: p.id as i32,
-            pose_id: p.pose_id.unwrap_or(0) as i32,
-            subject_id: p.subject_id.unwrap_or(0) as i32,
             filename: p.filename().into(),
-            filepath: p.filepath.clone().into(),
             exif_summary: exif_summary.into(),
             final_score_text: p
                 .final_score
@@ -1350,8 +1721,10 @@ impl AppController {
                 .map(|v| format!("{v:.0}"))
                 .unwrap_or_else(|| "--".into())
                 .into(),
-            rating: p.xmp_rating.unwrap_or(3).clamp(1, 5),
-            is_winner,
+            highlight_clip_ratio: p.highlight_clip_ratio.unwrap_or(0.0),
+            shadow_clip_ratio: p.shadow_clip_ratio.unwrap_or(0.0),
+            rating,
+            is_manual_rating,
             is_rejected: p.is_rejected,
             eyes_closed,
             is_selected,
@@ -1359,6 +1732,335 @@ impl AppController {
             thumb,
             has_thumb,
         }
+    }
+
+    // =========================================================================
+    // 4b. Loupe Visualization Suite Helpers
+    // =========================================================================
+
+    fn rgba_to_slint_image(img: &RgbaImage) -> slint::Image {
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+        );
+        slint::Image::from_rgba8(buf)
+    }
+
+    fn load_rgba_image(path: &std::path::Path, max_dim: u32) -> Option<RgbaImage> {
+        if !path.is_file() {
+            return None;
+        }
+        let orientation = culler_raw::read_exif_orientation(path);
+        let img = culler_raw::apply_exif_orientation(image::open(path).ok()?, orientation);
+        let (w, h) = img.dimensions();
+        let resized = if max_dim > 0 && w.max(h) > max_dim {
+            img.resize(max_dim, max_dim, FilterType::Triangle)
+        } else {
+            img
+        };
+        Some(resized.to_rgba8())
+    }
+
+    fn sync_loupe_ui_from_state(&self, ui: &MainWindow) {
+        let st = self.loupe_state.lock().unwrap();
+        let base_str = match st.viz_cfg.base_mode {
+            LoupeBaseMode::Normal => "normal",
+            LoupeBaseMode::FalseColor => "false_color",
+            LoupeBaseMode::SharpnessHeatmap => "heatmap",
+            LoupeBaseMode::BeforeAfterSplit => "split",
+        };
+        let sens_str = match st.viz_cfg.peaking_sensitivity {
+            PeakingSensitivity::Low => "low",
+            PeakingSensitivity::Medium => "medium",
+            PeakingSensitivity::High => "high",
+        };
+        let guide_str = match st.viz_cfg.guide_mode {
+            GuideMode::Off => "off",
+            GuideMode::RuleOfThirds => "thirds",
+            GuideMode::GoldenRatio => "golden",
+            GuideMode::CenterCross => "cross",
+            GuideMode::Diagonals => "diag",
+        };
+        let hist_str = match st.viz_cfg.histogram_mode {
+            HistogramMode::Luma => "luma",
+            HistogramMode::Rgb => "rgb",
+        };
+        let wave_str = match st.viz_cfg.waveform_mode {
+            WaveformMode::LumaWaveform => "luma",
+            WaveformMode::RgbParade => "parade",
+        };
+
+        ui.set_loupe_base_mode(base_str.into());
+        ui.set_loupe_zebras_enabled(st.viz_cfg.zebras_enabled);
+        ui.set_loupe_zebra_hi(st.viz_cfg.zebra_highlight_thresh as i32);
+        ui.set_loupe_zebra_lo(st.viz_cfg.zebra_shadow_thresh as i32);
+        ui.set_loupe_peaking_enabled(st.viz_cfg.peaking_enabled);
+        ui.set_loupe_peaking_sensitivity(sens_str.into());
+        ui.set_loupe_face_mesh_enabled(st.viz_cfg.face_mesh_enabled);
+        ui.set_loupe_guide_mode(guide_str.into());
+        ui.set_loupe_split_ratio(st.viz_cfg.split_ratio);
+        ui.set_loupe_show_rail(st.show_rail);
+        ui.set_loupe_histogram_mode(hist_str.into());
+        ui.set_loupe_waveform_mode(wave_str.into());
+        ui.set_loupe_facemesh_loading(st.face_mesh_loading);
+
+        if let Some(ref fm) = st.face_mesh {
+            if fm.face_detected {
+                ui.set_loupe_face_detected(true);
+                let l_ear = fm.left_ear;
+                let r_ear = fm.right_ear;
+                let closed = l_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false)
+                    || r_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false);
+                ui.set_loupe_eye_status_text(if closed { "Blink".into() } else { "Open".into() });
+                ui.set_loupe_ear_left_text(
+                    l_ear
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "--".into())
+                        .into(),
+                );
+                ui.set_loupe_ear_right_text(
+                    r_ear
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "--".into())
+                        .into(),
+                );
+            } else {
+                ui.set_loupe_face_detected(false);
+                ui.set_loupe_eye_status_text("No face detected".into());
+                ui.set_loupe_ear_left_text("--".into());
+                ui.set_loupe_ear_right_text("--".into());
+            }
+        } else {
+            ui.set_loupe_face_detected(false);
+            ui.set_loupe_eye_status_text("No face detected".into());
+            ui.set_loupe_ear_left_text("--".into());
+            ui.set_loupe_ear_right_text("--".into());
+        }
+        ui.set_loupe_eye_sharpness_text(
+            st.eye_sharpness
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| "--".into())
+                .into(),
+        );
+    }
+
+    fn load_loupe_photo_buffers(self: &Arc<Self>, rec: &PhotoRecord, use_graded: bool) {
+        let pid = rec.id;
+        let orig_path = rec.thumb_path.as_deref().map(PathBuf::from);
+        let graded_path = orig_path
+            .as_deref()
+            .map(graded_thumb_path)
+            .filter(|p| p.is_file());
+        let parsed_fm: Option<EyeLandmarksResult> = rec
+            .face_mesh_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok());
+        let eye_sharp = rec.sharpness_eyes;
+
+        let (need_fm, load_gen) = {
+            let mut st = self.loupe_state.lock().unwrap();
+            st.photo_id = pid;
+            st.use_graded = use_graded;
+            st.has_distinct_graded = graded_path.is_some();
+            st.original = None;
+            st.graded = None;
+            st.face_mesh = parsed_fm.clone();
+            st.face_mesh_loading = false;
+            st.eye_sharpness = eye_sharp;
+            let need = parsed_fm.is_none() && (st.viz_cfg.face_mesh_enabled || st.show_rail);
+            let gen = self.loupe_render_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            (need, gen)
+        };
+
+        if let Some(ui) = self.ui_weak.upgrade() {
+            ui.set_loupe_has_display_image(false);
+            ui.set_loupe_has_histogram(false);
+            ui.set_loupe_has_waveform(false);
+            ui.set_loupe_has_eye_pip(false);
+            self.sync_loupe_ui_from_state(&ui);
+        }
+
+        let c_done = Arc::clone(self);
+        let gen_ref = Arc::clone(&self.loupe_render_gen);
+        std::thread::spawn(move || {
+            let orig_img = orig_path
+                .as_deref()
+                .and_then(|p| Self::load_rgba_image(p, 1024))
+                .map(Arc::new);
+            let graded_img = graded_path
+                .as_deref()
+                .and_then(|p| Self::load_rgba_image(p, 1024))
+                .map(Arc::new)
+                .or_else(|| orig_img.clone());
+
+            if gen_ref.load(Ordering::Relaxed) != load_gen {
+                return;
+            }
+            {
+                let mut st = c_done.loupe_state.lock().unwrap();
+                if st.photo_id != pid {
+                    return;
+                }
+                st.original = orig_img;
+                st.graded = graded_img;
+            }
+            c_done.schedule_loupe_render();
+            if need_fm {
+                c_done.maybe_spawn_on_demand_facemesh(pid);
+            }
+        });
+    }
+
+    fn can_use_gpu_split(cfg: &LoupeVizConfig) -> bool {
+        cfg.base_mode == LoupeBaseMode::BeforeAfterSplit
+            && !cfg.zebras_enabled
+            && !cfg.peaking_enabled
+            && !cfg.face_mesh_enabled
+            && cfg.guide_mode == GuideMode::Off
+    }
+
+    fn schedule_loupe_render(self: &Arc<Self>) {
+        self.schedule_loupe_render_mode(false);
+    }
+
+    fn schedule_loupe_render_mode(self: &Arc<Self>, scopes_only: bool) {
+        let (pid, orig, graded, use_graded, fm, cfg, show_rail) = {
+            let st = self.loupe_state.lock().unwrap();
+            let (Some(o), Some(g)) = (st.original.clone(), st.graded.clone()) else {
+                return;
+            };
+            (
+                st.photo_id,
+                o,
+                g,
+                st.use_graded,
+                st.face_mesh.clone(),
+                st.viz_cfg.clone(),
+                st.show_rail,
+            )
+        };
+
+        let gpu_split = Self::can_use_gpu_split(&cfg);
+        if scopes_only && (!gpu_split || !show_rail) {
+            if !gpu_split {
+                // Fall back to full render when pixel overlays are active.
+                self.schedule_loupe_render_mode(false);
+            }
+            return;
+        }
+
+        let gen = self.loupe_render_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        self.loupe_worker.submit(LoupeRenderJob {
+            gen,
+            pid,
+            orig,
+            graded,
+            use_graded,
+            fm,
+            cfg,
+            show_rail,
+            gpu_split,
+            scopes_only,
+        });
+    }
+
+    fn maybe_spawn_on_demand_facemesh(self: &Arc<Self>, pid: i64) {
+        // Never compete with an active pipeline run for single-model RAM lease
+        if self.cancel_token.lock().unwrap().is_some() {
+            return;
+        }
+        let img_arc = {
+            let mut st = self.loupe_state.lock().unwrap();
+            if st.photo_id != pid
+                || st.face_mesh.is_some()
+                || st.face_mesh_loading
+                || st.face_mesh_checked_ids.contains(&pid)
+            {
+                return;
+            }
+            let Some(img) = st.original.clone() else {
+                return;
+            };
+            st.face_mesh_checked_ids.insert(pid);
+            st.face_mesh_loading = true;
+            img
+        };
+
+        if let Some(ui) = self.ui_weak.upgrade() {
+            ui.set_loupe_facemesh_loading(true);
+        }
+
+        let (hint_name, highres_cached) = self
+            .db
+            .get_photo_by_id(pid)
+            .ok()
+            .flatten()
+            .map(|r| {
+                let hr = r
+                    .thumb_path
+                    .as_deref()
+                    .map(|tp| culler_raw::highres_cache_path(std::path::Path::new(tp)))
+                    .filter(|p| p.is_file());
+                (r.filename(), hr)
+            })
+            .unwrap_or_default();
+
+        let mgr = self.models_manager.clone();
+        let db = self.db.clone();
+        let c_done = Arc::clone(self);
+        let ui_w = self.ui_weak.clone();
+
+        std::thread::spawn(move || {
+            let dyn_img = highres_cached
+                .as_deref()
+                .and_then(|p| Self::load_rgba_image(p, 1024))
+                .map(DynamicImage::ImageRgba8)
+                .unwrap_or_else(|| DynamicImage::ImageRgba8((*img_arc).clone()));
+            let eye_res = match mgr.acquire_facemesh() {
+                Ok(mut facemesh) => {
+                    let res = facemesh.analyze_eyes(&dyn_img, &hint_name);
+                    drop(facemesh); // Immediate single-model RAM lease release
+                    res.ok()
+                }
+                Err(e) => {
+                    error!("On-demand FaceMesh unavailable for photo {pid}: {e}");
+                    None
+                }
+            };
+
+            if let Some(ref fm) = eye_res {
+                if fm.face_detected {
+                    if let Ok(json) = serde_json::to_string(fm) {
+                        let _ = db.update_photo_face_mesh(pid, &json);
+                    }
+                }
+            }
+
+            let _ = slint::invoke_from_event_loop(move || {
+                let mut should_render = false;
+                {
+                    let mut st = c_done.loupe_state.lock().unwrap();
+                    if st.photo_id == pid {
+                        st.face_mesh_loading = false;
+                        if let Some(fm) = eye_res {
+                            if fm.face_detected {
+                                st.face_mesh = Some(fm);
+                            }
+                        }
+                        should_render = true;
+                    }
+                }
+                if let Some(ui) = ui_w.upgrade() {
+                    if ui.get_show_loupe_modal() && ui.get_loupe_primary().id as i64 == pid {
+                        c_done.sync_loupe_ui_from_state(&ui);
+                    }
+                }
+                if should_render {
+                    c_done.schedule_loupe_render();
+                }
+            });
+        });
     }
 
     // =========================================================================
@@ -1555,55 +2257,6 @@ impl AppController {
         }
         {
             let c = Arc::clone(self);
-            window.on_pick_raw_files(move || {
-                let exts: Vec<&str> = RAW_EXTENSIONS.to_vec();
-                if let Some(paths) = rfd::FileDialog::new()
-                    .set_title("Select Camera RAW Files")
-                    .add_filter("Camera RAW", &exts)
-                    .pick_files()
-                {
-                    let mut guard = c.picked_entries.lock().unwrap();
-                    for p in paths {
-                        if !guard.iter().any(|(existing, _)| existing == &p) {
-                            let label = p
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("RAW File")
-                                .to_string();
-                            guard.push((p, label));
-                        }
-                    }
-                    drop(guard);
-                    c.update_picked_sources_ui();
-                }
-            });
-        }
-        {
-            let c = Arc::clone(self);
-            window.on_pick_raw_folders(move || {
-                if let Some(folders) = rfd::FileDialog::new()
-                    .set_title("Select Camera RAW Folder(s)")
-                    .pick_folders()
-                {
-                    let mut guard = c.picked_folders.lock().unwrap();
-                    for d in folders {
-                        if !guard.contains(&d) {
-                            guard.push(d);
-                        }
-                    }
-                    drop(guard);
-                    let recursive = c
-                        .ui_weak
-                        .upgrade()
-                        .map(|ui| ui.get_new_shoot_recursive())
-                        .unwrap_or(true);
-                    c.rescan_picked_folders(recursive);
-                    c.update_picked_sources_ui();
-                }
-            });
-        }
-        {
-            let c = Arc::clone(self);
             window.on_clear_picked_sources(move || {
                 c.picked_entries.lock().unwrap().clear();
                 c.picked_folders.lock().unwrap().clear();
@@ -1624,9 +2277,16 @@ impl AppController {
                     c.show_toast("Import a folder containing RAW photos first.", true);
                     return;
                 }
+                let folders: Vec<String> = c
+                    .picked_folders
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
                 let sources = PhotoshootSources {
                     files,
-                    folders: Vec::new(),
+                    folders,
                     recursive,
                 };
                 let shoot_out = if let Some(custom_dir) = c.picked_out_dir.lock().unwrap().clone() {
@@ -1678,31 +2338,7 @@ impl AppController {
                     },
                     "Delete Photoshoot?",
                     format!(
-                        "Remove \"{name_str}\" from your library? Your original RAW files on disk will NOT be deleted."
-                    ),
-                    "Delete",
-                    true,
-                );
-            });
-        }
-        {
-            let c = Arc::clone(self);
-            window.on_delete_photoshoot(move |id| {
-                let name = c
-                    .db
-                    .get_photoshoot(id as i64)
-                    .ok()
-                    .flatten()
-                    .map(|s| s.name)
-                    .unwrap_or_else(|| format!("#{id}"));
-                c.open_confirm_modal(
-                    PendingConfirm::DeletePhotoshoot {
-                        id: id as i64,
-                        name: name.clone(),
-                    },
-                    "Delete Photoshoot?",
-                    format!(
-                        "Remove \"{name}\" from your library? Your original RAW files on disk will NOT be deleted."
+                        "Remove \"{name_str}\" from your library? Your original RAW files on disk will NOT be deleted. This action cannot be undone."
                     ),
                     "Delete",
                     true,
@@ -1791,11 +2427,15 @@ impl AppController {
                 let Some(ui) = c.ui_weak.upgrade() else {
                     return;
                 };
+                if ui.get_is_syncing_export() {
+                    return;
+                }
                 let shoot_id = ui.get_current_shoot_id() as i64;
                 if shoot_id <= 0 {
                     return;
                 }
                 let out_dir = PathBuf::from(ui.get_current_shoot_out_dir().as_str());
+                ui.set_is_syncing_export(true);
                 c.show_toast("Syncing exported folder and XMP sidecars...", false);
 
                 let db = c.db.clone();
@@ -1814,13 +2454,17 @@ impl AppController {
                     );
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ctrl_done.ui_weak.upgrade() {
+                            ui.set_is_syncing_export(false);
                             match res {
                                 Ok(st) => {
                                     ui.set_current_shoot_needs_sync(false);
                                     ctrl_done.show_toast(
                                         format!(
-                                            "Synced {} RAW files and {} XMP sidecars",
-                                            st.exported_files, st.xmp_written
+                                            "Synced {} RAW {} and {} XMP {}",
+                                            st.exported_files,
+                                            Self::plural_file(st.exported_files),
+                                            st.xmp_written,
+                                            Self::plural_sidecar(st.xmp_written)
                                         ),
                                         false,
                                     );
@@ -1856,7 +2500,7 @@ impl AppController {
                     },
                     "Delete Subject?",
                     format!(
-                        "Remove subject \"{name_str}\"? Its photos will be kept uncategorized and will NOT be deleted."
+                        "Remove subject \"{name_str}\"? Its photos will be kept uncategorized and will NOT be deleted. This action cannot be undone."
                     ),
                     "Delete",
                     true,
@@ -1872,8 +2516,32 @@ impl AppController {
                     c.restore_focus();
                     return;
                 }
+                let old_name = c.ui_weak.upgrade().and_then(|ui| {
+                    let sid = ui.get_current_subject_id() as i64;
+                    if sid <= 0 {
+                        return None;
+                    }
+                    c.db
+                        .get_subject_detail(sid)
+                        .ok()
+                        .flatten()
+                        .and_then(|d| {
+                            d.poses
+                                .into_iter()
+                                .find(|pw| pw.pose.id == pose_id as i64)
+                                .map(|pw| pw.pose.name)
+                        })
+                });
                 match c.db.rename_pose(pose_id as i64, trimmed) {
                     Ok(()) => {
+                        if let Some(prev) = old_name {
+                            if prev != trimmed {
+                                c.push_undo(UndoEntry::RenamePose {
+                                    pose_id: pose_id as i64,
+                                    old_name: prev,
+                                });
+                            }
+                        }
                         c.show_toast(format!("Renamed to \"{trimmed}\""), false);
                         c.refresh_current_subject_poses();
                     }
@@ -1893,7 +2561,7 @@ impl AppController {
                     },
                     "Delete Pose / Angle?",
                     format!(
-                        "Remove \"{name_str}\"? Its photos will stay in this subject and will NOT be deleted."
+                        "Remove \"{name_str}\"? Its photos will stay in this subject and will NOT be deleted. This action cannot be undone."
                     ),
                     "Delete",
                     true,
@@ -1906,7 +2574,6 @@ impl AppController {
                 c.selected_photos.lock().unwrap().clear();
                 *c.focused_subject_id.lock().unwrap() = Some(subject_id as i64);
                 *c.focused_photo_id.lock().unwrap() = None;
-                *c.last_clicked_photo_id.lock().unwrap() = None;
                 if let Some(ui) = c.ui_weak.upgrade() {
                     ui.set_selected_photo_count(0);
                     ui.set_rename_request_subject_id(0);
@@ -2040,87 +2707,6 @@ impl AppController {
                 c.restore_focus();
             });
         }
-        {
-            let c = Arc::clone(self);
-            window.on_change_subject_category(move |subject_id, cat_slug| {
-                let Some(cat) = Category::from_slug(cat_slug.as_str()) else {
-                    c.show_toast(format!("Unknown category: {cat_slug}"), true);
-                    return;
-                };
-                let old_cat = c
-                    .db
-                    .get_subject_detail(subject_id as i64)
-                    .ok()
-                    .flatten()
-                    .map(|d| d.subject.category);
-
-                match c.db.change_subject_category(subject_id as i64, cat) {
-                    Ok(()) => {
-                        if let Some(prev) = old_cat {
-                            if prev != cat {
-                                c.push_undo(UndoEntry::ChangeSubjectCategory {
-                                    subject_id: subject_id as i64,
-                                    old_category: prev,
-                                });
-                            }
-                        }
-                        c.show_toast(format!("Moved subject to {}", cat.display_label()), false);
-                        c.refresh_explorer_sidebar_and_subjects();
-                    }
-                    Err(e) => c.report_db_err("Could not change category", e),
-                }
-                c.restore_focus();
-            });
-        }
-        {
-            let c = Arc::clone(self);
-            window.on_request_merge_subject(move |src_id, src_name| {
-                let Some(ui) = c.ui_weak.upgrade() else {
-                    return;
-                };
-                let shoot_id = ui.get_current_shoot_id() as i64;
-                match c.db.list_subjects(shoot_id, None) {
-                    Ok(all_subjs) => {
-                        let opts: Vec<UiTargetOption> = all_subjs
-                            .into_iter()
-                            .filter(|s| s.id != src_id as i64)
-                            .map(|s| UiTargetOption {
-                                id: s.id as i32,
-                                label: s.name.into(),
-                                sublabel: format!(
-                                    "{} · {} photos",
-                                    s.category.display_label(),
-                                    s.photo_count
-                                )
-                                .into(),
-                            })
-                            .collect();
-                        ui.set_merge_source_subject_id(src_id);
-                        ui.set_merge_source_subject_name(src_name);
-                        ui.set_merge_target_options(Rc::new(VecModel::from(opts)).into());
-                        ui.set_show_merge_modal(true);
-                    }
-                    Err(e) => c.report_db_err("Could not list subjects", e),
-                }
-            });
-        }
-        {
-            let c = Arc::clone(self);
-            window.on_confirm_merge_subject(move |src_id, dst_id| {
-                if let Some(ui) = c.ui_weak.upgrade() {
-                    ui.set_show_merge_modal(false);
-                }
-                match c.db.merge_subjects(src_id as i64, dst_id as i64) {
-                    Ok(()) => {
-                        c.show_toast("Subjects merged.", false);
-                        c.refresh_explorer_sidebar_and_subjects();
-                    }
-                    Err(e) => c.report_db_err("Could not merge subjects", e),
-                }
-                c.restore_focus();
-            });
-        }
-
         // --- Keyboard Navigation & Selection ---
         {
             let c = Arc::clone(self);
@@ -2158,7 +2744,7 @@ impl AppController {
                             _ => cur_idx,
                         };
                         *c.focused_subject_id.lock().unwrap() = Some(ids[next_idx]);
-                        c.refresh_explorer_sidebar_and_subjects();
+                        c.sync_subject_focus_in_place();
                     }
                     "poses" => {
                         let rows: Vec<Vec<i64>> = ui
@@ -2218,7 +2804,7 @@ impl AppController {
                             sel.insert(next_id);
                         }
                         ui.set_selected_photo_count(1);
-                        c.refresh_current_subject_poses();
+                        c.sync_selection_in_place();
                     }
                     "rejected" => {
                         let ids: Vec<i64> = ui
@@ -2250,7 +2836,7 @@ impl AppController {
                             sel.insert(next_id);
                         }
                         ui.set_selected_photo_count(1);
-                        c.refresh_rejected_view();
+                        c.sync_selection_in_place();
                     }
                     _ => {}
                 }
@@ -2272,7 +2858,10 @@ impl AppController {
                 if let Some(ui) = c.ui_weak.upgrade() {
                     ui.set_selected_photo_count(count as i32);
                 }
-                c.show_toast(format!("Selected {count} photos"), false);
+                c.show_toast(
+                    format!("Selected {count} {}", Self::plural_photo(count)),
+                    false,
+                );
                 c.refresh_active_explorer_view();
             });
         }
@@ -2281,7 +2870,7 @@ impl AppController {
             window.on_select_photo(move |photo_id, multi_toggle| {
                 let pid = photo_id as i64;
                 *c.focused_photo_id.lock().unwrap() = Some(pid);
-                *c.last_clicked_photo_id.lock().unwrap() = Some(pid);
+                *c.last_selected_photo_id.lock().unwrap() = Some(pid);
                 {
                     let mut set = c.selected_photos.lock().unwrap();
                     if multi_toggle {
@@ -2297,6 +2886,37 @@ impl AppController {
                 }
                 // Mutate selection flags in-place so the card TouchArea is not destroyed
                 // between click 1 and click 2 of a double-click.
+                c.sync_selection_in_place();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_select_photo_range(move |photo_id| {
+                let target_pid = photo_id as i64;
+                let anchor_pid = (*c.last_selected_photo_id.lock().unwrap())
+                    .or(*c.focused_photo_id.lock().unwrap())
+                    .unwrap_or(target_pid);
+                let visible_ids = c.visible_photo_ids_in_active_view();
+                {
+                    let mut set = c.selected_photos.lock().unwrap();
+                    if let (Some(a_idx), Some(t_idx)) = (
+                        visible_ids.iter().position(|&id| id == anchor_pid),
+                        visible_ids.iter().position(|&id| id == target_pid),
+                    ) {
+                        let (lo, hi) = if a_idx <= t_idx {
+                            (a_idx, t_idx)
+                        } else {
+                            (t_idx, a_idx)
+                        };
+                        set.clear();
+                        set.extend(&visible_ids[lo..=hi]);
+                    } else {
+                        set.clear();
+                        set.insert(target_pid);
+                    }
+                }
+                *c.focused_photo_id.lock().unwrap() = Some(target_pid);
                 c.sync_selection_in_place();
                 c.restore_focus();
             });
@@ -2381,7 +3001,10 @@ impl AppController {
                         snapshots,
                     });
                     if !had_err && count > 1 {
-                        c.show_toast(format!("Updated {count} photos"), false);
+                        c.show_toast(
+                            format!("Updated {count} {}", Self::plural_photo(count)),
+                            false,
+                        );
                     }
                 }
                 c.refresh_active_explorer_view();
@@ -2463,8 +3086,37 @@ impl AppController {
                     }
                 };
                 *c.focused_photo_id.lock().unwrap() = Some(pid);
-                ui.set_loupe_primary(c.photo_to_ui_card(&primary_rec, true, true, 1024));
+                c.loupe_highres_gen.fetch_add(1, Ordering::Relaxed);
+                ui.set_loupe_is_highres(false);
+                let use_auto_grade = ui.get_loupe_auto_grade();
+                ui.set_loupe_caption(Self::format_loupe_caption(&primary_rec).into());
+                // Use warm 360px grid cache immediately; background loader swaps in 1024px/HD.
+                ui.set_loupe_primary(
+                    c.photo_to_ui_card_with_grade(&primary_rec, true, true, 360, use_auto_grade),
+                );
+                ui.set_loupe_use_gpu_split(false);
+                c.sync_loupe_ui_from_state(&ui);
                 ui.set_show_loupe_modal(true);
+                c.load_loupe_photo_buffers(&primary_rec, use_auto_grade);
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_toggle_loupe_auto_grade(move || {
+                let Some(ui) = c.ui_weak.upgrade() else {
+                    return;
+                };
+                if !ui.get_show_loupe_modal() {
+                    return;
+                }
+                let next_grade = !ui.get_loupe_auto_grade();
+                ui.set_loupe_auto_grade(next_grade);
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.use_graded = next_grade;
+                }
+                c.schedule_loupe_render();
                 c.restore_focus();
             });
         }
@@ -2492,14 +3144,23 @@ impl AppController {
                 match c.db.get_photo_by_id(next_id) {
                     Ok(Some(rec)) => {
                         *c.focused_photo_id.lock().unwrap() = Some(next_id);
+                        *c.last_selected_photo_id.lock().unwrap() = Some(next_id);
                         {
                             let mut sel = c.selected_photos.lock().unwrap();
                             sel.clear();
                             sel.insert(next_id);
                         }
+                        c.loupe_highres_gen.fetch_add(1, Ordering::Relaxed);
                         ui.set_selected_photo_count(1);
-                        ui.set_loupe_primary(c.photo_to_ui_card(&rec, true, true, 1024));
-                        c.refresh_active_explorer_view();
+                        ui.set_loupe_is_highres(false);
+                        let use_auto_grade = ui.get_loupe_auto_grade();
+                        ui.set_loupe_caption(Self::format_loupe_caption(&rec).into());
+                        ui.set_loupe_primary(
+                            c.photo_to_ui_card_with_grade(&rec, true, true, 360, use_auto_grade),
+                        );
+                        ui.set_loupe_use_gpu_split(false);
+                        c.sync_selection_in_place();
+                        c.load_loupe_photo_buffers(&rec, use_auto_grade);
                     }
                     Ok(None) => {}
                     Err(e) => c.report_db_err("Could not load next photo", e),
@@ -2508,14 +3169,331 @@ impl AppController {
         }
         {
             let c = Arc::clone(self);
-            window.on_toggle_loupe_compare(move || {
-                if let Some(ui) = c.ui_weak.upgrade() {
-                    ui.set_loupe_compare_mode(!ui.get_loupe_compare_mode());
+            window.on_request_loupe_highres(move |photo_id| {
+                let Some(ui) = c.ui_weak.upgrade() else {
+                    return;
+                };
+                if !ui.get_show_loupe_modal() || ui.get_loupe_is_highres() {
+                    return;
                 }
+                let pid = photo_id as i64;
+                if pid <= 0 || ui.get_loupe_primary().id as i64 != pid {
+                    return;
+                }
+                let rec = match c.db.get_photo_by_id(pid) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => return,
+                    Err(e) => {
+                        error!("Could not load photo {pid} for high-res Loupe preview: {e}");
+                        return;
+                    }
+                };
+                let highres_cached = rec
+                    .thumb_path
+                    .as_deref()
+                    .map(|tp| culler_raw::highres_cache_path(std::path::Path::new(tp)))
+                    .filter(|p| p.is_file());
+                let raw_path = PathBuf::from(&rec.filepath);
+                if highres_cached.is_none() && !raw_path.is_file() {
+                    return;
+                }
+                let cache_dir = c.config.lock().unwrap().import_thumbs_cache_dir();
+                let cache_path = Self::import_thumb_cache_path(
+                    &cache_dir,
+                    &raw_path.with_extension(format!(
+                        "{}.hi{}",
+                        raw_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("raw"),
+                        LOUPE_HIGHRES_MAX_DIM
+                    )),
+                );
+                let gen = c.loupe_highres_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                let thumbs = c.thumbs.clone();
+                let ui_w = c.ui_weak.clone();
+                let gen_ref = Arc::clone(&c.loupe_highres_gen);
+                let c_done = Arc::clone(&c);
+
+                std::thread::spawn(move || {
+                    let hi_rgba = if let Some(ref hr_path) = highres_cached {
+                        Self::load_rgba_image(hr_path, LOUPE_HIGHRES_MAX_DIM)
+                    } else {
+                        thumbs
+                            .load_highres_preview_buffer(
+                                &raw_path,
+                                &cache_path,
+                                LOUPE_HIGHRES_MAX_DIM,
+                            )
+                            .and_then(|buf| {
+                                RgbaImage::from_raw(
+                                    buf.width(),
+                                    buf.height(),
+                                    buf.as_bytes().to_vec(),
+                                )
+                            })
+                    };
+                    let Some(hi_img) = hi_rgba else {
+                        return;
+                    };
+                    if gen_ref.load(Ordering::Relaxed) != gen {
+                        return;
+                    }
+                    // Keep `graded` at the exact same resolution as `original` so Split View
+                    // never triggers a per-frame CPU resize from 1024 -> 2400.
+                    let hi_graded: Option<RgbaImage> = {
+                        let need_graded = c_done
+                            .loupe_state
+                            .lock()
+                            .unwrap()
+                            .has_distinct_graded;
+                        if need_graded {
+                            let rgb = DynamicImage::ImageRgba8(hi_img.clone()).to_rgb8();
+                            let graded_rgb: RgbImage = auto_neutral_grade(&rgb);
+                            Some(DynamicImage::ImageRgb8(graded_rgb).to_rgba8())
+                        } else {
+                            None
+                        }
+                    };
+                    if gen_ref.load(Ordering::Relaxed) != gen {
+                        return;
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if gen_ref.load(Ordering::Relaxed) != gen {
+                            return;
+                        }
+                        let Some(ui) = ui_w.upgrade() else {
+                            return;
+                        };
+                        if !ui.get_show_loupe_modal()
+                            || ui.get_loupe_primary().id as i64 != pid
+                        {
+                            return;
+                        }
+                        let hi_arc = Arc::new(hi_img);
+                        let graded_arc = hi_graded.map(Arc::new);
+                        {
+                            let mut st = c_done.loupe_state.lock().unwrap();
+                            if st.photo_id == pid {
+                                st.original = Some(Arc::clone(&hi_arc));
+                                st.graded = match graded_arc {
+                                    Some(g) => Some(g),
+                                    None => Some(hi_arc),
+                                };
+                            }
+                        }
+                        ui.set_loupe_is_highres(true);
+                        c_done.schedule_loupe_render();
+                    });
+                });
+            });
+        }
+        // --- Loupe Visualization Suite Controls ---
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_set_base_mode(move |mode| {
+                let target = match mode.as_str() {
+                    "false_color" => LoupeBaseMode::FalseColor,
+                    "heatmap" => LoupeBaseMode::SharpnessHeatmap,
+                    "split" => LoupeBaseMode::BeforeAfterSplit,
+                    _ => LoupeBaseMode::Normal,
+                };
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.base_mode = if st.viz_cfg.base_mode == target {
+                        LoupeBaseMode::Normal
+                    } else {
+                        target
+                    };
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
                 c.restore_focus();
             });
         }
-
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_zebras(move || {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.zebras_enabled = !st.viz_cfg.zebras_enabled;
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_adjust_zebra_hi(move |delta| {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    let next = (st.viz_cfg.zebra_highlight_thresh as i32 + delta).clamp(180, 255);
+                    st.viz_cfg.zebra_highlight_thresh = next as u8;
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_adjust_zebra_lo(move |delta| {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    let next = (st.viz_cfg.zebra_shadow_thresh as i32 + delta).clamp(0, 60);
+                    st.viz_cfg.zebra_shadow_thresh = next as u8;
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_peaking(move || {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.peaking_enabled = !st.viz_cfg.peaking_enabled;
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_set_peaking_sensitivity(move |sens| {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.peaking_sensitivity = match sens.as_str() {
+                        "low" => PeakingSensitivity::Low,
+                        "high" => PeakingSensitivity::High,
+                        _ => PeakingSensitivity::Medium,
+                    };
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_face_mesh(move || {
+                let (pid, need_fm) = {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.face_mesh_enabled = !st.viz_cfg.face_mesh_enabled;
+                    (st.photo_id, st.viz_cfg.face_mesh_enabled)
+                };
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                if need_fm && pid > 0 {
+                    c.maybe_spawn_on_demand_facemesh(pid);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_cycle_guide(move || {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.guide_mode = st.viz_cfg.guide_mode.next();
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_set_split_ratio(move |ratio| {
+                let (gpu_split, show_rail) = {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.split_ratio = ratio.clamp(0.05, 0.95);
+                    (Self::can_use_gpu_split(&st.viz_cfg), st.show_rail)
+                };
+                if gpu_split {
+                    // Image split is composited natively on the GPU by Slint at 120 FPS.
+                    // Only coalesce scope updates when the inspector rail is visible.
+                    if show_rail {
+                        c.schedule_loupe_render_mode(true);
+                    }
+                } else {
+                    c.schedule_loupe_render_mode(false);
+                }
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_rail(move || {
+                let (pid, show) = {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.show_rail = !st.show_rail;
+                    (st.photo_id, st.show_rail)
+                };
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                if show && pid > 0 {
+                    c.maybe_spawn_on_demand_facemesh(pid);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_histogram_mode(move || {
+                {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.histogram_mode = match st.viz_cfg.histogram_mode {
+                        HistogramMode::Luma => HistogramMode::Rgb,
+                        HistogramMode::Rgb => HistogramMode::Luma,
+                    };
+                }
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                c.schedule_loupe_render();
+            });
+        }
+        {
+            let c = Arc::clone(self);
+            window.on_loupe_toggle_waveform_mode(move || {
+                let pid = {
+                    let mut st = c.loupe_state.lock().unwrap();
+                    st.viz_cfg.waveform_mode = match st.viz_cfg.waveform_mode {
+                        WaveformMode::LumaWaveform => WaveformMode::RgbParade,
+                        WaveformMode::RgbParade => WaveformMode::LumaWaveform,
+                    };
+                    // Ensure rail is visible when toggling waveform mode via shortcut
+                    st.show_rail = true;
+                    st.photo_id
+                };
+                if let Some(ui) = c.ui_weak.upgrade() {
+                    c.sync_loupe_ui_from_state(&ui);
+                }
+                if pid > 0 {
+                    c.maybe_spawn_on_demand_facemesh(pid);
+                }
+                c.schedule_loupe_render();
+                c.restore_focus();
+            });
+        }
         // --- In-App Drag-and-Drop ---
         {
             let c = Arc::clone(self);
@@ -2600,10 +3578,16 @@ impl AppController {
                                 moves,
                             });
                         }
-                        c.show_toast(format!("Moved {count} photo(s) to {kind_lc}"), false);
+                        c.show_toast(
+                            format!(
+                                "Moved {count} {} to {kind_lc}",
+                                Self::plural_photo(count)
+                            ),
+                            false,
+                        );
                         c.refresh_active_explorer_view();
                     }
-                    Err(e) => c.report_db_err(&format!("Could not move photo(s) to {kind_lc}"), e),
+                    Err(e) => c.report_db_err(&format!("Could not move photos to {kind_lc}"), e),
                 }
                 c.restore_focus();
             });
@@ -2640,7 +3624,10 @@ impl AppController {
                             });
                         }
                         c.show_toast(
-                            format!("Split {count} photo(s) into a new {kind_lc}"),
+                            format!(
+                                "Split {count} {} into a new {kind_lc}",
+                                Self::plural_photo(count)
+                            ),
                             false,
                         );
                         c.refresh_active_explorer_view();
@@ -2711,7 +3698,12 @@ impl AppController {
                                     .map(|s| UiTargetOption {
                                         id: s.id as i32,
                                         label: s.name.into(),
-                                        sublabel: format!("{} photos", s.photo_count).into(),
+                                        sublabel: format!(
+                                            "{} {}",
+                                            s.photo_count,
+                                            Self::plural_photo(s.photo_count)
+                                        )
+                                        .into(),
                                     })
                                     .collect();
                                 ui.set_expanded_drag_category(slug.into());
@@ -2808,7 +3800,8 @@ impl AppController {
                                 }
                                 c.show_toast(
                                     format!(
-                                        "Moved {count} photo(s) to {} ({})",
+                                        "Moved {count} {} to {} ({})",
+                                        Self::plural_photo(count),
                                         target_subj.name,
                                         cat.display_label()
                                     ),
@@ -2816,7 +3809,7 @@ impl AppController {
                                 );
                                 c.refresh_active_explorer_view();
                             }
-                            Err(e) => c.report_db_err("Could not move photo(s) to category", e),
+                            Err(e) => c.report_db_err("Could not move photos to category", e),
                         }
                     }
                     None => {}
@@ -2847,10 +3840,16 @@ impl AppController {
                                         moves,
                                     });
                                 }
-                                c.show_toast(format!("Moved {count} photo(s) to subject"), false);
+                                c.show_toast(
+                                    format!(
+                                        "Moved {count} {} to subject",
+                                        Self::plural_photo(count)
+                                    ),
+                                    false,
+                                );
                                 c.refresh_active_explorer_view();
                             }
-                            Err(e) => c.report_db_err("Could not move photo(s) to subject", e),
+                            Err(e) => c.report_db_err("Could not move photos to subject", e),
                         }
                     }
                     Some(DragPayload::Subject { id, label }) => {
@@ -2873,7 +3872,7 @@ impl AppController {
                             },
                             "Merge Subjects?",
                             format!(
-                                "Combine all photos and poses from \"{label}\" into \"{dst_name}\"?"
+                                "Combine all photos and poses from \"{label}\" into \"{dst_name}\"? This action cannot be undone."
                             ),
                             "Merge",
                             false,
@@ -2908,7 +3907,12 @@ impl AppController {
                             .map(|pw| UiTargetOption {
                                 id: pw.pose.id as i32,
                                 label: Self::format_cluster_label(&pw.pose.name, cat).into(),
-                                sublabel: format!("{} photos", pw.photos.len()).into(),
+                                sublabel: format!(
+                                    "{} {}",
+                                    pw.photos.len(),
+                                    Self::plural_photo(pw.photos.len())
+                                )
+                                .into(),
                             })
                             .collect();
                         ui.set_move_pose_options(Rc::new(VecModel::from(opts)).into());
@@ -2958,7 +3962,7 @@ impl AppController {
                         }
                         c.refresh_active_explorer_view();
                     }
-                    Err(e) => c.report_db_err("Could not move photo(s)", e),
+                    Err(e) => c.report_db_err("Could not move photos", e),
                 }
                 c.restore_focus();
             });
@@ -2978,9 +3982,10 @@ impl AppController {
                                 id: s.id as i32,
                                 label: s.name.into(),
                                 sublabel: format!(
-                                    "{} · {} photos",
+                                    "{} · {} {}",
                                     s.category.display_label(),
-                                    s.photo_count
+                                    s.photo_count,
+                                    Self::plural_photo(s.photo_count)
                                 )
                                 .into(),
                             })
@@ -3021,7 +4026,7 @@ impl AppController {
                         }
                         c.refresh_active_explorer_view();
                     }
-                    Err(e) => c.report_db_err("Could not move photo(s)", e),
+                    Err(e) => c.report_db_err("Could not move photos", e),
                 }
                 c.restore_focus();
             });
@@ -3058,12 +4063,16 @@ impl AppController {
                                 });
                             }
                             c.show_toast(
-                                format!("Moved {count} photo(s) to \"{}\"", new_subj.name),
+                                format!(
+                                    "Moved {count} {} to \"{}\"",
+                                    Self::plural_photo(count),
+                                    new_subj.name
+                                ),
                                 false,
                             );
                             c.refresh_active_explorer_view();
                         }
-                        Err(e) => c.report_db_err("Could not move photo(s) to new subject", e),
+                        Err(e) => c.report_db_err("Could not move photos to new subject", e),
                     },
                     Err(e) => c.report_db_err("Could not create new subject", e),
                 }

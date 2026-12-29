@@ -1,7 +1,9 @@
 //! LGPLv2.1-compliant runtime dynamic FFI bindings to `libraw_r` / `libraw` (`.dylib` / `.dll` / `.so`).
 //!
-//! Calls `libraw_unpack_thumb()` + `libraw_dcraw_make_mem_thumb()` strictly for embedded preview
-//! unpacking without ever invoking `libraw_unpack()` or full RAW sensor demosaicing.
+//! Always resolves `libraw_unpack_thumb()` + `libraw_dcraw_make_mem_thumb()` for fast embedded
+//! preview unpacking (used by the UI grid), and optionally resolves `libraw_unpack()`,
+//! `libraw_dcraw_process()`, and `libraw_dcraw_make_mem_image()` for high-resolution sensor
+//! demosaicing of cached AI & scoring pipeline renders.
 
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_uchar, c_uint, c_ushort, c_void, CString};
@@ -30,6 +32,11 @@ type FnLibRawOpenWFile = unsafe extern "C" fn(lr: *mut c_void, filename: *const 
 type FnLibRawUnpackThumb = unsafe extern "C" fn(lr: *mut c_void) -> c_int;
 type FnLibRawMakeMemThumb =
     unsafe extern "C" fn(lr: *mut c_void, errcode: *mut c_int) -> *mut LibRawProcessedImage;
+type FnLibRawUnpack = unsafe extern "C" fn(lr: *mut c_void) -> c_int;
+type FnLibRawDcrawProcess = unsafe extern "C" fn(lr: *mut c_void) -> c_int;
+type FnLibRawMakeMemImage =
+    unsafe extern "C" fn(lr: *mut c_void, errcode: *mut c_int) -> *mut LibRawProcessedImage;
+type FnLibRawRecycle = unsafe extern "C" fn(lr: *mut c_void);
 type FnLibRawClearMem = unsafe extern "C" fn(img: *mut LibRawProcessedImage);
 type FnLibRawClose = unsafe extern "C" fn(lr: *mut c_void);
 
@@ -50,6 +57,10 @@ pub struct LibRawDynamic {
     fn_open_wfile: Option<FnLibRawOpenWFile>,
     fn_unpack_thumb: FnLibRawUnpackThumb,
     fn_make_mem_thumb: FnLibRawMakeMemThumb,
+    fn_unpack: Option<FnLibRawUnpack>,
+    fn_dcraw_process: Option<FnLibRawDcrawProcess>,
+    fn_make_mem_image: Option<FnLibRawMakeMemImage>,
+    fn_recycle: Option<FnLibRawRecycle>,
     fn_clear_mem: FnLibRawClearMem,
     fn_close: FnLibRawClose,
 }
@@ -143,6 +154,22 @@ impl LibRawDynamic {
             let fn_unpack_thumb = *lib.get::<FnLibRawUnpackThumb>(b"libraw_unpack_thumb\0")?;
             let fn_make_mem_thumb =
                 *lib.get::<FnLibRawMakeMemThumb>(b"libraw_dcraw_make_mem_thumb\0")?;
+            let fn_unpack = lib
+                .get::<FnLibRawUnpack>(b"libraw_unpack\0")
+                .ok()
+                .map(|s| *s);
+            let fn_dcraw_process = lib
+                .get::<FnLibRawDcrawProcess>(b"libraw_dcraw_process\0")
+                .ok()
+                .map(|s| *s);
+            let fn_make_mem_image = lib
+                .get::<FnLibRawMakeMemImage>(b"libraw_dcraw_make_mem_image\0")
+                .ok()
+                .map(|s| *s);
+            let fn_recycle = lib
+                .get::<FnLibRawRecycle>(b"libraw_recycle\0")
+                .ok()
+                .map(|s| *s);
             let fn_clear_mem = *lib.get::<FnLibRawClearMem>(b"libraw_dcraw_clear_mem\0")?;
             let fn_close = *lib.get::<FnLibRawClose>(b"libraw_close\0")?;
 
@@ -154,6 +181,10 @@ impl LibRawDynamic {
                 fn_open_wfile,
                 fn_unpack_thumb,
                 fn_make_mem_thumb,
+                fn_unpack,
+                fn_dcraw_process,
+                fn_make_mem_image,
+                fn_recycle,
                 fn_clear_mem,
                 fn_close,
             })
@@ -225,6 +256,102 @@ impl LibRawDynamic {
             } else {
                 Err(format!(
                     "Unsupported LibRaw thumbnail format type={img_type} colors={colors} bits={bits}"
+                ))
+            }
+        }
+    }
+
+    /// Calls `libraw_unpack` -> `libraw_dcraw_process` -> `libraw_dcraw_make_mem_image` on an
+    /// isolated `libraw_data_t` handle to produce a full-resolution 8-bit RGB demosaiced bitmap,
+    /// and guarantees cleanup via `libraw_dcraw_clear_mem`, optional `libraw_recycle`, and
+    /// `libraw_close` before returning.
+    pub fn render_demosaiced_rgb(
+        &self,
+        raw_path: &Path,
+    ) -> std::result::Result<(u32, u32, Vec<u8>), String> {
+        let (Some(fn_unpack), Some(fn_dcraw_process), Some(fn_make_mem_image)) =
+            (self.fn_unpack, self.fn_dcraw_process, self.fn_make_mem_image)
+        else {
+            return Err("LibRaw demosaicing symbols are not available in loaded library".into());
+        };
+
+        // SAFETY: Each invocation creates an isolated `libraw_data_t*` handle via `libraw_init(0)`
+        // and guarantees cleanup in all control paths before returning.
+        unsafe {
+            let lr = (self.fn_init)(0);
+            if lr.is_null() {
+                return Err("libraw_init returned null".into());
+            }
+
+            let open_rc = self.open_path(lr, raw_path);
+            if open_rc != LIBRAW_SUCCESS {
+                if let Some(recycle) = self.fn_recycle {
+                    recycle(lr);
+                }
+                (self.fn_close)(lr);
+                return Err(format!("libraw_open_file failed (code {open_rc})"));
+            }
+
+            let unpack_rc = fn_unpack(lr);
+            if unpack_rc != LIBRAW_SUCCESS {
+                if let Some(recycle) = self.fn_recycle {
+                    recycle(lr);
+                }
+                (self.fn_close)(lr);
+                return Err(format!("libraw_unpack failed (code {unpack_rc})"));
+            }
+
+            let proc_rc = fn_dcraw_process(lr);
+            if proc_rc != LIBRAW_SUCCESS {
+                if let Some(recycle) = self.fn_recycle {
+                    recycle(lr);
+                }
+                (self.fn_close)(lr);
+                return Err(format!("libraw_dcraw_process failed (code {proc_rc})"));
+            }
+
+            let mut errcode: c_int = 0;
+            let mem_img = fn_make_mem_image(lr, &mut errcode as *mut c_int);
+            if mem_img.is_null() {
+                if let Some(recycle) = self.fn_recycle {
+                    recycle(lr);
+                }
+                (self.fn_close)(lr);
+                return Err(format!(
+                    "libraw_dcraw_make_mem_image returned null (code {errcode})"
+                ));
+            }
+
+            let header = &*mem_img;
+            let len = header.data_size as usize;
+            let data_ptr = header.data.as_ptr();
+            let payload = if len > 0 && !data_ptr.is_null() {
+                std::slice::from_raw_parts(data_ptr, len).to_vec()
+            } else {
+                Vec::new()
+            };
+
+            let img_type = header.image_type;
+            let width = header.width as u32;
+            let height = header.height as u32;
+            let colors = header.colors;
+            let bits = header.bits;
+
+            (self.fn_clear_mem)(mem_img);
+            if let Some(recycle) = self.fn_recycle {
+                recycle(lr);
+            }
+            (self.fn_close)(lr);
+
+            if payload.is_empty() {
+                return Err("Empty image buffer returned by LibRaw".into());
+            }
+
+            if img_type == LIBRAW_IMAGE_BITMAP && colors == 3 && bits == 8 {
+                Ok((width, height, payload))
+            } else {
+                Err(format!(
+                    "Unsupported LibRaw demosaiced image format type={img_type} colors={colors} bits={bits}"
                 ))
             }
         }

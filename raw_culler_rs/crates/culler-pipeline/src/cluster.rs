@@ -7,6 +7,7 @@
 //!    ONLY on subjects with `>= 2` photos, explicitly `drop(session)`, and groups matching photos
 //!    (high cosine similarity + low Hamming distance + short EXIF time delta) into pose groups.
 
+use crate::color_grade::auto_neutral_grade;
 use culler_core::{
     AppConfig, Category, ClusteringConfig, CullerError, PhotoRecord, PhotoStatus, PipelinePhase,
     Result, UNCLASSIFIED_CLUSTER_LABEL,
@@ -16,7 +17,6 @@ use culler_models::ModelsManager;
 use image::{imageops::FilterType, DynamicImage};
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Default)]
@@ -579,7 +579,7 @@ pub fn run_cluster_phase(
                         None,
                     );
                     if let Some(tp) = p.thumb_path.as_deref() {
-                        if let Ok(img) = image::open(Path::new(tp)) {
+                        if let Ok(img) = image::open(tp) {
                             if let Some(face_emb) =
                                 insightface.extract_face_embedding(&img, &raw_name)?
                             {
@@ -631,7 +631,7 @@ pub fn run_cluster_phase(
         if let Some(existing_ph) = &p.phash {
             phash_map.insert(p.id, Some(existing_ph.clone()));
         } else if let Some(tp) = p.thumb_path.as_deref() {
-            let ph = image::open(Path::new(tp))
+            let ph = image::open(tp)
                 .ok()
                 .map(|im| compute_phash_hex(&im));
             phash_map.insert(p.id, ph);
@@ -673,7 +673,12 @@ pub fn run_cluster_phase(
                         None,
                     );
                     if let Some(tp) = p.thumb_path.as_deref() {
-                        if let Ok(img) = image::open(Path::new(tp)) {
+                        if let Ok(img) = image::open(tp) {
+                            let img = if config.scoring.enable_auto_neutral_grade_for_embeddings {
+                                DynamicImage::ImageRgb8(auto_neutral_grade(&img.to_rgb8()))
+                            } else {
+                                img
+                            };
                             let emb = dinov2.encode(&img)?;
                             dinov2_map.insert(p.id, emb.clone());
                             new_dino_rows.push((p.id, "dinov2", emb));

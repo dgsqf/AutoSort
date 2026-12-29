@@ -7,6 +7,7 @@
 
 pub mod classify;
 pub mod cluster;
+pub mod color_grade;
 pub mod export;
 pub mod ingest;
 pub mod score;
@@ -25,11 +26,15 @@ pub use cluster::{
     complete_linkage_groups, compute_phash_hex, phash_hamming_distance, run_cluster_phase,
     run_density_clustering, ClusterStats,
 };
+pub use color_grade::{
+    analyze_exposure, analyze_exposure_with_config, auto_neutral_grade, graded_thumb_path,
+};
 pub use export::{build_xmp_sidecar, run_export_phase, ExportStats};
 pub use ingest::{run_ingest_phase, IngestStats};
 pub use score::{
     assign_pose_group_ratings, compute_exposure_score, compute_eyes_sharpness,
-    compute_final_photo_score, compute_sharpness_score, run_score_phase, ScoreStats,
+    compute_final_photo_score, compute_final_photo_score_with_exposure, compute_sharpness_score,
+    run_score_phase, ScoreStats,
 };
 
 #[derive(Debug, Clone, Default)]

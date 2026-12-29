@@ -74,11 +74,14 @@ CREATE TABLE IF NOT EXISTS photos (
     sharpness_eyes REAL,
     ear_score REAL,
     exposure_score REAL,
+    highlight_clip_ratio REAL DEFAULT 0.0,
+    shadow_clip_ratio REAL DEFAULT 0.0,
     final_score REAL,
     rank_in_pose INTEGER,
     xmp_rating INTEGER,
     manual_rating INTEGER,
     is_rejected INTEGER NOT NULL DEFAULT 0,
+    face_mesh_json TEXT,
     status TEXT NOT NULL DEFAULT 'ingested',
     UNIQUE(photoshoot_id, filepath),
     FOREIGN KEY (photoshoot_id) REFERENCES photoshoots(id) ON DELETE CASCADE,
@@ -178,9 +181,12 @@ pub struct ScoreUpdateRow {
     pub sharpness_eyes: Option<f32>,
     pub ear_score: Option<f32>,
     pub exposure_score: f32,
+    pub highlight_clip_ratio: f32,
+    pub shadow_clip_ratio: f32,
     pub final_score: f32,
     pub rank_in_pose: i32,
     pub xmp_rating: i32,
+    pub face_mesh_json: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +246,18 @@ impl Database {
             (
                 "rank_in_pose",
                 "ALTER TABLE photos ADD COLUMN rank_in_pose INTEGER;",
+            ),
+            (
+                "highlight_clip_ratio",
+                "ALTER TABLE photos ADD COLUMN highlight_clip_ratio REAL DEFAULT 0.0;",
+            ),
+            (
+                "shadow_clip_ratio",
+                "ALTER TABLE photos ADD COLUMN shadow_clip_ratio REAL DEFAULT 0.0;",
+            ),
+            (
+                "face_mesh_json",
+                "ALTER TABLE photos ADD COLUMN face_mesh_json TEXT;",
             ),
         ];
 
@@ -502,11 +520,14 @@ impl Database {
                      sharpness_eyes = NULL,
                      ear_score = NULL,
                      exposure_score = NULL,
+                     highlight_clip_ratio = 0.0,
+                     shadow_clip_ratio = 0.0,
                      final_score = NULL,
                      rank_in_pose = NULL,
                      xmp_rating = NULL,
                      manual_rating = NULL,
                      is_rejected = 0,
+                     face_mesh_json = NULL,
                      status = 'ingested'
                  WHERE id = ?5",
                 params![file_hash, captured_at, exif_json, thumb_path, existing_id],
@@ -701,11 +722,14 @@ impl Database {
                          sharpness_eyes = ?2,
                          ear_score = ?3,
                          exposure_score = ?4,
-                         final_score = ?5,
-                         rank_in_pose = ?6,
-                         xmp_rating = COALESCE(manual_rating, ?7),
+                         highlight_clip_ratio = ?5,
+                         shadow_clip_ratio = ?6,
+                         final_score = ?7,
+                         rank_in_pose = ?8,
+                         xmp_rating = COALESCE(manual_rating, ?9),
+                         face_mesh_json = COALESCE(?10, face_mesh_json),
                          status = 'scored'
-                     WHERE id = ?8",
+                     WHERE id = ?11",
                 )
                 .map_err(db_err)?;
             for u in updates {
@@ -714,15 +738,29 @@ impl Database {
                     u.sharpness_eyes,
                     u.ear_score,
                     u.exposure_score,
+                    u.highlight_clip_ratio,
+                    u.shadow_clip_ratio,
                     u.final_score,
                     u.rank_in_pose,
                     u.xmp_rating,
+                    u.face_mesh_json,
                     u.photo_id
                 ])
                 .map_err(db_err)?;
             }
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Caches serialized `EyeLandmarksResult` JSON on a photo for on-demand Loupe overlays.
+    pub fn update_photo_face_mesh(&self, photo_id: i64, face_mesh_json: &str) -> Result<()> {
+        let conn = self.connect()?;
+        conn.execute(
+            "UPDATE photos SET face_mesh_json = ?1 WHERE id = ?2",
+            params![face_mesh_json, photo_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
     }
 
     pub fn mark_exported_batch(&self, photoshoot_id: i64, photo_ids: &[i64]) -> Result<()> {
@@ -1991,6 +2029,8 @@ impl Database {
             sharpness_eyes: row.get("sharpness_eyes")?,
             ear_score: row.get("ear_score")?,
             exposure_score: row.get("exposure_score")?,
+            highlight_clip_ratio: row.get("highlight_clip_ratio").ok().flatten(),
+            shadow_clip_ratio: row.get("shadow_clip_ratio").ok().flatten(),
             final_score: row.get("final_score")?,
             rank_in_pose: row.get("rank_in_pose")?,
             xmp_rating: row.get("xmp_rating")?,
@@ -1999,6 +2039,7 @@ impl Database {
             status: PhotoStatus::from_slug(&status_s),
             subject_name: row.get("subject_name").ok().flatten(),
             pose_name: row.get("pose_name").ok().flatten(),
+            face_mesh_json: row.get("face_mesh_json").ok().flatten(),
         })
     }
 }
@@ -2094,9 +2135,12 @@ mod tests {
                 sharpness_eyes: Some(95.0),
                 ear_score: Some(0.28),
                 exposure_score: 88.0,
+                highlight_clip_ratio: 0.01,
+                shadow_clip_ratio: 0.02,
                 final_score: 91.5,
                 rank_in_pose: 1,
                 xmp_rating: 5,
+                face_mesh_json: Some("{\"face_detected\":true}".into()),
             },
             ScoreUpdateRow {
                 photo_id: p2,
@@ -2104,9 +2148,12 @@ mod tests {
                 sharpness_eyes: Some(82.0),
                 ear_score: Some(0.27),
                 exposure_score: 85.0,
+                highlight_clip_ratio: 0.03,
+                shadow_clip_ratio: 0.04,
                 final_score: 81.0,
                 rank_in_pose: 2,
                 xmp_rating: 3,
+                face_mesh_json: None,
             },
         ])
         .unwrap();

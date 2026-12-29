@@ -115,6 +115,68 @@ pub fn compute_fast_file_hash(filepath: &Path, chunk_size: usize) -> Result<Stri
     Ok(hex::encode(digest))
 }
 
+/// Maps a cached thumbnail path (`{hash}.jpg`) to its companion high-resolution render path
+/// (`{hash}_highres.jpg`) in the same directory.
+pub fn highres_cache_path(thumb_path: &Path) -> PathBuf {
+    let stem = thumb_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("preview");
+    let file_name = if stem.ends_with("_highres") {
+        format!("{stem}.jpg")
+    } else {
+        format!("{stem}_highres.jpg")
+    };
+    match thumb_path.parent() {
+        Some(parent) => parent.join(file_name),
+        None => PathBuf::from(file_name),
+    }
+}
+
+/// Renders a high-resolution JPEG for AI & scoring pipelines.
+///
+/// 1. Attempts full sensor demosaicing via dynamically linked LibRaw (`libraw_unpack` ->
+///    `libraw_dcraw_process` -> `libraw_dcraw_make_mem_image`), oriented by RAW EXIF and
+///    written at JPEG quality 95 (downscaled only if `max_dim > 0 && longest > max_dim`).
+/// 2. Falls back to the largest embedded camera JPEG preview via
+///    `extract_raw_thumbnail_with_quality(..., 95)` without downscaling when `max_dim == 0`.
+pub fn extract_raw_highres_render(
+    raw_path: &Path,
+    dest_jpeg_path: &Path,
+    max_dim: u32,
+) -> Result<PathBuf> {
+    if let Some(parent) = dest_jpeg_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let raw_orientation = read_exif_orientation(raw_path);
+
+    // 1. Dynamically linked LibRaw full sensor demosaic
+    if let Some((width, height, rgb_bytes)) = LibRawDynamic::global().and_then(|lr| {
+        match lr.render_demosaiced_rgb(raw_path) {
+            Ok(data) => Some(data),
+            Err(e) => {
+                debug!(
+                    "Dynamic LibRaw demosaic fallback on {}: {}",
+                    raw_path.display(),
+                    e
+                );
+                None
+            }
+        }
+    }) {
+        if let Some(rgb) = image::RgbImage::from_raw(width, height, rgb_bytes) {
+            let dyn_img = DynamicImage::ImageRgb8(rgb);
+            let oriented = orient_preview_image(dyn_img, None, raw_orientation);
+            write_resized_jpeg_quality(&oriented, dest_jpeg_path, max_dim, 95)?;
+            return Ok(dest_jpeg_path.to_path_buf());
+        }
+    }
+
+    // 2. Fallback to full-res embedded camera JPEG preview at quality 95
+    extract_raw_thumbnail_with_quality(raw_path, dest_jpeg_path, max_dim, 95)
+}
+
 /// Extracts the embedded JPEG preview from a RAW file without demosaicing, optionally resizes
 /// to `max_dim` (longest edge) for fast disk caching & UI rendering, and writes to `dest_jpeg_path`.
 ///
@@ -126,6 +188,15 @@ pub fn extract_raw_thumbnail(
     raw_path: &Path,
     dest_jpeg_path: &Path,
     max_dim: u32,
+) -> Result<PathBuf> {
+    extract_raw_thumbnail_with_quality(raw_path, dest_jpeg_path, max_dim, 92)
+}
+
+fn extract_raw_thumbnail_with_quality(
+    raw_path: &Path,
+    dest_jpeg_path: &Path,
+    max_dim: u32,
+    quality: u8,
 ) -> Result<PathBuf> {
     if let Some(parent) = dest_jpeg_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -139,7 +210,7 @@ pub fn extract_raw_thumbnail(
             Ok(libraw_dyn::ExtractedThumb::Jpeg(jpeg_bytes)) => {
                 if let Ok(img) = image::load_from_memory(&jpeg_bytes) {
                     let oriented = orient_preview_image(img, Some(&jpeg_bytes), raw_orientation);
-                    write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
+                    write_resized_jpeg_quality(&oriented, dest_jpeg_path, max_dim, quality)?;
                     return Ok(dest_jpeg_path.to_path_buf());
                 }
             }
@@ -151,7 +222,7 @@ pub fn extract_raw_thumbnail(
                 if let Some(rgb) = image::RgbImage::from_raw(width, height, rgb_bytes) {
                     let dyn_img = DynamicImage::ImageRgb8(rgb);
                     let oriented = orient_preview_image(dyn_img, None, raw_orientation);
-                    write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
+                    write_resized_jpeg_quality(&oriented, dest_jpeg_path, max_dim, quality)?;
                     return Ok(dest_jpeg_path.to_path_buf());
                 }
             }
@@ -180,14 +251,14 @@ pub fn extract_raw_thumbnail(
 
     if let Some((img, jpeg_slice)) = extract_largest_embedded_jpeg_with_slice(&raw_bytes) {
         let oriented = orient_preview_image(img, Some(jpeg_slice), raw_orientation);
-        write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
+        write_resized_jpeg_quality(&oriented, dest_jpeg_path, max_dim, quality)?;
         return Ok(dest_jpeg_path.to_path_buf());
     }
 
     // 3. Direct image decode fallback (e.g. uncompressed TIFF-based DNG preview)
     if let Ok(img) = image::load_from_memory(&raw_bytes) {
         let oriented = orient_preview_image(img, Some(&raw_bytes), raw_orientation);
-        write_resized_jpeg(&oriented, dest_jpeg_path, max_dim)?;
+        write_resized_jpeg_quality(&oriented, dest_jpeg_path, max_dim, quality)?;
         return Ok(dest_jpeg_path.to_path_buf());
     }
 
@@ -227,7 +298,12 @@ fn orient_preview_image(
     img
 }
 
-fn write_resized_jpeg(img: &DynamicImage, dest_jpeg_path: &Path, max_dim: u32) -> Result<()> {
+fn write_resized_jpeg_quality(
+    img: &DynamicImage,
+    dest_jpeg_path: &Path,
+    max_dim: u32,
+    quality: u8,
+) -> Result<()> {
     let (w, h) = img.dimensions();
     let longest = w.max(h);
     let target_img = if max_dim > 0 && longest > max_dim {
@@ -238,7 +314,7 @@ fn write_resized_jpeg(img: &DynamicImage, dest_jpeg_path: &Path, max_dim: u32) -
 
     let rgb = target_img.to_rgb8();
     let mut out_file = File::create(dest_jpeg_path)?;
-    let mut encoder = JpegEncoder::new_with_quality(&mut out_file, 92);
+    let mut encoder = JpegEncoder::new_with_quality(&mut out_file, quality);
     encoder
         .encode(
             rgb.as_raw(),
@@ -255,10 +331,6 @@ fn write_resized_jpeg(img: &DynamicImage, dest_jpeg_path: &Path, max_dim: u32) -
 
 /// Scans a RAW container byte slice for embedded JPEG streams (`FF D8 FF ... FF D9`)
 /// and decodes the largest valid preview (`>= 32x32`), handling nested EXIF thumbnails cleanly.
-pub fn extract_largest_embedded_jpeg(raw_bytes: &[u8]) -> Option<DynamicImage> {
-    extract_largest_embedded_jpeg_with_slice(raw_bytes).map(|(img, _)| img)
-}
-
 fn extract_largest_embedded_jpeg_with_slice(raw_bytes: &[u8]) -> Option<(DynamicImage, &[u8])> {
     let mut soi_positions = Vec::new();
     let mut i = 0usize;
@@ -471,5 +543,56 @@ mod tests {
             decoded.height()
         );
         assert_eq!(decoded.height(), 256);
+    }
+
+    #[test]
+    fn test_highres_cache_path() {
+        let thumb = Path::new("/tmp/cache/abc123.jpg");
+        assert_eq!(
+            highres_cache_path(thumb),
+            PathBuf::from("/tmp/cache/abc123_highres.jpg")
+        );
+
+        let already = Path::new("/tmp/cache/abc123_highres.jpg");
+        assert_eq!(
+            highres_cache_path(already),
+            PathBuf::from("/tmp/cache/abc123_highres.jpg")
+        );
+    }
+
+    #[test]
+    fn test_extract_raw_highres_render_fallback() {
+        let dir = tempdir().unwrap();
+        let fake_raw = dir.path().join("DSC_0042.ARW");
+
+        // Synthetic container with TIFF header + embedded 480x320 JPEG preview
+        let mut img = RgbImage::new(480, 320);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = Rgb([(x % 255) as u8, (y % 255) as u8, 200]);
+        }
+        let mut jpeg_buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg_buf, 95)
+            .encode(img.as_raw(), 480, 320, image::ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let mut container = vec![0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00];
+        container.extend_from_slice(&[0u8; 256]);
+        container.extend_from_slice(&jpeg_buf);
+        std::fs::write(&fake_raw, &container).unwrap();
+
+        let thumb_path = dir.path().join("deadbeef.jpg");
+        let highres_dest = highres_cache_path(&thumb_path);
+        assert_eq!(highres_dest, dir.path().join("deadbeef_highres.jpg"));
+
+        // max_dim = 0 preserves full embedded preview dimensions via fallback
+        extract_raw_highres_render(&fake_raw, &highres_dest, 0).unwrap();
+        let full = image::open(&highres_dest).unwrap();
+        assert_eq!(full.dimensions(), (480, 320));
+
+        // max_dim > 0 downscales when longest edge exceeds max_dim
+        let highres_capped = dir.path().join("deadbeef_capped_highres.jpg");
+        extract_raw_highres_render(&fake_raw, &highres_capped, 300).unwrap();
+        let capped = image::open(&highres_capped).unwrap();
+        assert_eq!(capped.dimensions(), (300, 200));
     }
 }

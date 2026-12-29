@@ -7,16 +7,16 @@
 //! - Ranks photos inside each pose group (excluding rejected photos from 5-star winner calculations) and assigns
 //!   Adobe XMP ratings (`5` for winner, `3` for acceptable alternates, `1` for blurry/blinking duplicates).
 
+use crate::color_grade::analyze_exposure_with_config;
 use culler_core::{
-    AppConfig, Category, CullerError, EyeLandmarksResult, PhotoRecord, PhotoStatus,
-    PhotoTechnicalMetrics, PipelinePhase, Result, ScoringConfig,
+    AppConfig, Category, CullerError, ExposureMetrics, EyeLandmarksResult, PhotoRecord,
+    PhotoStatus, PhotoTechnicalMetrics, PipelinePhase, Result, ScoringConfig,
 };
 use culler_db::{Database, ScoreUpdateRow};
 use culler_models::ModelsManager;
-use image::{imageops::FilterType, DynamicImage, GenericImageView, GrayImage};
+use image::{DynamicImage, GrayImage};
 use imageproc::filter::filter3x3;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Default)]
@@ -27,16 +27,6 @@ pub struct ScoreStats {
     pub five_star_count: usize,
     pub three_star_count: usize,
     pub one_star_count: usize,
-}
-
-fn resize_for_scoring(img: &DynamicImage, max_dim: u32) -> DynamicImage {
-    let (w, h) = img.dimensions();
-    let longest = w.max(h);
-    if max_dim == 0 || longest <= max_dim {
-        img.clone()
-    } else {
-        img.resize(max_dim, max_dim, FilterType::Triangle)
-    }
 }
 
 /// Computes normalized sharpness (`0.0..=100.0`) from the variance of the 3x3 Laplacian response
@@ -71,51 +61,10 @@ pub fn compute_sharpness_score(gray: &GrayImage, laplacian_ref: f32) -> f32 {
     (score as f32).clamp(0.0, 100.0)
 }
 
-/// Evaluates exposure quality (`0.0..=100.0`) from the ITU-R BT.601 luminance histogram,
-/// penalizing clipped highlights (`> highlight_clip_value`), crushed shadows (`< shadow_clip_value`),
-/// and extreme under/over-exposed mean luminance.
+/// Evaluates exposure quality (`0.0..=100.0`) from Rec.709 luminance on the **original,
+/// ungraded** image via `color_grade::analyze_exposure_with_config`.
 pub fn compute_exposure_score(img: &DynamicImage, cfg: &ScoringConfig) -> f32 {
-    let rgb = img.to_rgb8();
-    let total_pixels = (rgb.width() as usize) * (rgb.height() as usize);
-    if total_pixels == 0 {
-        return 0.0;
-    }
-
-    let mut hist = [0usize; 256];
-    let mut sum_lum = 0u64;
-
-    for px in rgb.pixels() {
-        let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-        hist[lum as usize] += 1;
-        sum_lum += lum as u64;
-    }
-
-    let total_f = total_pixels as f32;
-    let shadow_cnt: usize = hist[..(cfg.shadow_clip_value as usize)].iter().sum();
-    let highlight_cnt: usize = hist[(cfg.highlight_clip_value as usize + 1).min(256)..]
-        .iter()
-        .sum();
-
-    let shadow_ratio = shadow_cnt as f32 / total_f;
-    let highlight_ratio = highlight_cnt as f32 / total_f;
-
-    let excess_shadows = (shadow_ratio - cfg.clip_tolerance_ratio).max(0.0);
-    let excess_highlights = (highlight_ratio - cfg.clip_tolerance_ratio).max(0.0);
-    let clip_penalty =
-        cfg.clip_penalty_multiplier * (excess_shadows + 1.25 * excess_highlights);
-
-    let mean_lum = sum_lum as f32 / total_f;
-    let balance_penalty = if mean_lum < 55.0 {
-        ((55.0 - mean_lum) / 55.0) * 28.0
-    } else if mean_lum > 195.0 {
-        ((mean_lum - 195.0) / 60.0) * 28.0
-    } else {
-        0.0
-    };
-
-    (100.0 - clip_penalty - balance_penalty).clamp(0.0, 100.0)
+    analyze_exposure_with_config(&img.to_rgb8(), cfg).exposure_score
 }
 
 pub fn compute_eyes_sharpness(
@@ -153,6 +102,25 @@ pub fn compute_final_photo_score(
     ear_value: Option<f32>,
     cfg: &ScoringConfig,
 ) -> PhotoTechnicalMetrics {
+    compute_final_photo_score_with_exposure(
+        sharpness_global,
+        ExposureMetrics {
+            exposure_score,
+            ..ExposureMetrics::default()
+        },
+        sharpness_eyes,
+        ear_value,
+        cfg,
+    )
+}
+
+pub fn compute_final_photo_score_with_exposure(
+    sharpness_global: f32,
+    exposure: ExposureMetrics,
+    sharpness_eyes: Option<f32>,
+    ear_value: Option<f32>,
+    cfg: &ScoringConfig,
+) -> PhotoTechnicalMetrics {
     let round2 = |v: f32| (v * 100.0).round() / 100.0;
     let round4 = |v: f32| (v * 10_000.0).round() / 10_000.0;
 
@@ -162,13 +130,18 @@ pub fn compute_final_photo_score(
         let mut weighted = cfg.weight_portrait_sharpness_global * sharpness_global
             + cfg.weight_portrait_sharpness_eyes * se
             + cfg.weight_portrait_ear * ear_norm_100
-            + cfg.weight_portrait_exposure * exposure_score;
+            + cfg.weight_portrait_exposure * exposure.exposure_score;
         if eyes_closed {
             weighted *= cfg.closed_eyes_penalty_factor;
         }
+        if exposure.highlight_clip_ratio > cfg.severe_highlight_clip_threshold {
+            weighted *= 0.65;
+        }
         return PhotoTechnicalMetrics {
             sharpness_global: round2(sharpness_global),
-            exposure_score: round2(exposure_score),
+            exposure_score: round2(exposure.exposure_score),
+            highlight_clip_ratio: round4(exposure.highlight_clip_ratio),
+            shadow_clip_ratio: round4(exposure.shadow_clip_ratio),
             sharpness_eyes: Some(round2(se)),
             ear_score: Some(round4(ear)),
             eyes_closed,
@@ -176,11 +149,16 @@ pub fn compute_final_photo_score(
         };
     }
 
-    let weighted = cfg.weight_general_sharpness * sharpness_global
-        + cfg.weight_general_exposure * exposure_score;
+    let mut weighted = cfg.weight_general_sharpness * sharpness_global
+        + cfg.weight_general_exposure * exposure.exposure_score;
+    if exposure.highlight_clip_ratio > cfg.severe_highlight_clip_threshold {
+        weighted *= 0.65;
+    }
     PhotoTechnicalMetrics {
         sharpness_global: round2(sharpness_global),
-        exposure_score: round2(exposure_score),
+        exposure_score: round2(exposure.exposure_score),
+        highlight_clip_ratio: round4(exposure.highlight_clip_ratio),
+        shadow_clip_ratio: round4(exposure.shadow_clip_ratio),
         sharpness_eyes: None,
         ear_score: None,
         eyes_closed: false,
@@ -322,9 +300,8 @@ pub fn run_score_phase(
                 None,
             );
             if let Some(tp) = p.thumb_path.as_deref() {
-                if let Ok(img) = image::open(Path::new(tp)) {
-                    let scaled = resize_for_scoring(&img, config.scoring.thumbnail_max_dim);
-                    let res = facemesh.analyze_eyes(&scaled, &raw_name)?;
+                if let Ok(img) = image::open(tp) {
+                    let res = facemesh.analyze_eyes(&img, &raw_name)?;
                     eyes_by_id.insert(p.id, res);
                 }
             }
@@ -349,15 +326,15 @@ pub fn run_score_phase(
             metrics_by_id.insert(p.id, PhotoTechnicalMetrics::default());
             continue;
         };
-        let Ok(img) = image::open(Path::new(tp)) else {
+        let Ok(img) = image::open(tp) else {
             metrics_by_id.insert(p.id, PhotoTechnicalMetrics::default());
             continue;
         };
 
-        let scaled = resize_for_scoring(&img, config.scoring.thumbnail_max_dim);
-        let gray = scaled.to_luma8();
+        let gray = img.to_luma8();
         let sharp_global = compute_sharpness_score(&gray, config.scoring.sharpness_laplacian_ref);
-        let exposure = compute_exposure_score(&scaled, &config.scoring);
+        // STRICT ORDER: analyze exposure & clipping on the original ungraded render.
+        let exposure = analyze_exposure_with_config(&img.to_rgb8(), &config.scoring);
 
         let mut sharp_eyes = None;
         let mut ear_val = None;
@@ -371,7 +348,7 @@ pub fn run_score_phase(
             }
         }
 
-        let metrics = compute_final_photo_score(
+        let metrics = compute_final_photo_score_with_exposure(
             sharp_global,
             exposure,
             sharp_eyes,
@@ -398,15 +375,22 @@ pub fn run_score_phase(
                 _ => stats.one_star_count += 1,
             }
             stats.scored_photos += 1;
+            let face_mesh_json = eyes_by_id
+                .get(&photo_id)
+                .filter(|eye_res| eye_res.face_detected)
+                .and_then(|eye_res| serde_json::to_string(eye_res).ok());
             updates.push(ScoreUpdateRow {
                 photo_id,
                 sharpness_global: m.sharpness_global,
                 sharpness_eyes: m.sharpness_eyes,
                 ear_score: m.ear_score,
                 exposure_score: m.exposure_score,
+                highlight_clip_ratio: m.highlight_clip_ratio,
+                shadow_clip_ratio: m.shadow_clip_ratio,
                 final_score: m.final_score,
                 rank_in_pose: rank,
                 xmp_rating: rating,
+                face_mesh_json,
             });
         }
     }
@@ -453,12 +437,34 @@ mod tests {
         let exp_good = compute_exposure_score(&DynamicImage::ImageRgb8(mid_rgb), &cfg);
         let exp_blown = compute_exposure_score(&DynamicImage::ImageRgb8(blown_rgb), &cfg);
         assert!(exp_good > 95.0);
-        assert!(exp_blown < 20.0);
+        assert!(exp_blown <= 20.0);
 
         let open_m = compute_final_photo_score(88.0, 90.0, Some(92.0), Some(0.28), &cfg);
         let blink_m = compute_final_photo_score(88.0, 90.0, Some(92.0), Some(0.11), &cfg);
         assert!(!open_m.eyes_closed);
         assert!(blink_m.eyes_closed);
         assert!(blink_m.final_score < open_m.final_score * 0.55);
+
+        let normal_exp = ExposureMetrics {
+            highlight_clip_ratio: 0.05,
+            shadow_clip_ratio: 0.0,
+            mean_luma: 122.0,
+            exposure_score: 80.0,
+        };
+        let severe_clip_exp = ExposureMetrics {
+            highlight_clip_ratio: 0.25,
+            shadow_clip_ratio: 0.0,
+            mean_luma: 150.0,
+            exposure_score: 80.0,
+        };
+        let m_normal = compute_final_photo_score_with_exposure(90.0, normal_exp, None, None, &cfg);
+        let m_clipped =
+            compute_final_photo_score_with_exposure(90.0, severe_clip_exp, None, None, &cfg);
+        assert!(
+            (m_clipped.final_score - m_normal.final_score * 0.65).abs() < 0.05,
+            "Expected 0.65 severe highlight clip multiplier: normal={}, clipped={}",
+            m_normal.final_score,
+            m_clipped.final_score
+        );
     }
 }

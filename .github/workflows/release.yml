@@ -5,9 +5,14 @@ on:
     tags:
       - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (optional; defaults to v<version> from raw_culler_rs/Cargo.toml)"
+        required: false
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,6 +42,10 @@ jobs:
     name: Build macOS (${{ matrix.target }})
     needs: test
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -72,6 +81,10 @@ jobs:
         run: |
           chmod +x packaging/macos/bundle_dmg.sh
           ./packaging/macos/bundle_dmg.sh "${{ matrix.target }}" "${{ matrix.arch_label }}"
+      - name: Attest macOS DMG artifact
+        uses: actions/attest@v4
+        with:
+          subject-path: raw_culler_rs/dist/*.dmg
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
@@ -82,6 +95,10 @@ jobs:
     name: Build Windows (x86_64-pc-windows-msvc)
     needs: test
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -119,6 +136,10 @@ jobs:
           Copy-Item "models_manifest.json" -Destination "staging/models_manifest.json"
           Copy-Item "dist_libs/*.dll" -Destination "staging/" -Force
           iscc "packaging/windows/installer.iss"
+      - name: Attest Windows Installer artifact
+        uses: actions/attest@v4
+        with:
+          subject-path: raw_culler_rs/dist/*.exe
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
         with:
@@ -126,15 +147,33 @@ jobs:
           path: raw_culler_rs/dist/*.exe
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: success()
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        id: release_tag
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            VERSION="$(awk -F'"' '/^version[[:space:]]*=/ {print $2; exit}' raw_culler_rs/Cargo.toml)"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
       - uses: actions/download-artifact@v4
         with:
           path: release_assets
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
           files: release_assets/*
           generate_release_notes: true

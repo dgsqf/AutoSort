@@ -1,0 +1,22 @@
+[package]
+name = "culler-pipeline"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+default = []
+mock-models = ["culler-models/mock-models"]
+
+[dependencies]
+culler-core.workspace = true
+culler-db.workspace = true
+culler-raw.workspace = true
+culler-models.workspace = true
+image.workspace = true
+imageproc.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

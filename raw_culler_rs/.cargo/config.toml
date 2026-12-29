@@ -1,0 +1,24 @@
+# Cross-platform Cargo linker configuration for `raw_culler_rs`
+# When using `ort` with `download-binaries` + `coreml` on macOS hosts that have older
+# CommandLineTools SDK stubs (e.g. MacOSX13.3.sdk) installed on newer macOS versions,
+# `MLComputePlan` and `MLOptimizationHints` (macOS 14.4+, guarded by `@available` in ORT)
+# must be marked dynamically resolved (`-U`), and prebuilt kleidiai NEON label alignment
+# warnings in `libort_sys` are silenced (`-w`).
+
+[target.aarch64-apple-darwin]
+rustflags = [
+    "-C", "link-arg=-Wl,-framework,CoreML",
+    "-C", "link-arg=-Wl,-framework,Foundation",
+    "-C", "link-arg=-Wl,-U,_OBJC_CLASS_$_MLComputePlan",
+    "-C", "link-arg=-Wl,-U,_OBJC_CLASS_$_MLOptimizationHints",
+    "-C", "link-arg=-Wl,-w",
+]
+
+[target.x86_64-apple-darwin]
+rustflags = [
+    "-C", "link-arg=-Wl,-framework,CoreML",
+    "-C", "link-arg=-Wl,-framework,Foundation",
+    "-C", "link-arg=-Wl,-U,_OBJC_CLASS_$_MLComputePlan",
+    "-C", "link-arg=-Wl,-U,_OBJC_CLASS_$_MLOptimizationHints",
+    "-C", "link-arg=-Wl,-w",
+]

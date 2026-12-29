@@ -1,0 +1,70 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/culler-core",
+    "crates/culler-db",
+    "crates/culler-raw",
+    "crates/culler-models",
+    "crates/culler-pipeline",
+    "crates/culler-ui",
+]
+default-members = ["crates/culler-ui"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+authors = ["RAW Culler Engineering"]
+license = "LicenseRef-RawCuller-Commercial-Clean"
+
+[workspace.dependencies]
+# Internal workspace crates
+culler-core = { path = "crates/culler-core" }
+culler-db = { path = "crates/culler-db" }
+culler-raw = { path = "crates/culler-raw" }
+culler-models = { path = "crates/culler-models" }
+culler-pipeline = { path = "crates/culler-pipeline" }
+
+# Error handling & diagnostics
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Serialization & OS paths
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+directories = "5.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+
+# SQLite persistence (public-domain SQLite bundled C amalgamation)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# RAW thumbnail & EXIF extraction (LGPLv2.1 dynamically linked LibRaw + pure-Rust EXIF)
+libloading = "0.8"
+kamadak-exif = "0.5"
+blake2 = "0.10"
+
+# Image processing & scoring
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
+imageproc = { version = "0.25", default-features = false }
+
+# Async runtime, model downloading, SHA-256 verification
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+futures-util = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+url = "2.5"
+
+# ONNX Runtime v2.0.0-rc.15 with prebuilt binary download (target-specific CoreML/DirectML enabled in culler-models)
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
+
+
+# Native desktop UI (Slint Royalty-Free 2.0 with AboutSlint attribution) & native OS dialogs
+slint = "1.9"
+slint-build = "1.9"
+rfd = "0.15"
+clap = { version = "4.5", features = ["derive"] }
+
+# Testing utilities
+tempfile = "3.14"
+

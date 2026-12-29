@@ -1,0 +1,59 @@
+# Rust / Cargo build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Local Cargo & Rustup caches at workspace root (keep raw_culler_rs/.cargo/config.toml)
+/.cargo/
+/.rustup/
+
+# AI model weights & downloads (fetched via raw_culler_rs/models_manifest.json)
+/models/
+*.onnx
+*.part
+
+# Local RAW photos & culling export outputs
+/photo/
+out/
+out_preview/
+*.[Aa][Rr][Ww]
+*.[Cc][Rr][23]
+*.[Nn][Ee][Ff]
+*.[Dd][Nn][Gg]
+*.[Rr][Aa][Ff]
+*.[Oo][Rr][Ff]
+*.[Rr][Ww]2
+*.[Xx][Mm][Pp]
+
+# SQLite databases & local caches
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+.cache/
+
+# Packaging & release artifacts
+dist/
+dist_libs/
+staging/
+*.dmg
+*.app/
+
+# OS & editor files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example

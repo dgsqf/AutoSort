@@ -1,0 +1,26 @@
+[package]
+name = "culler-raw"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Optional static `libraw-rs` crate linkage for local developer experiments.
+# Disabled by default to preserve strict LGPLv2.1 dynamic linking compliance for Pro/commercial distribution.
+libraw-rs-static = ["dep:libraw-rs"]
+
+[dependencies]
+culler-core.workspace = true
+libloading.workspace = true
+kamadak-exif.workspace = true
+blake2.workspace = true
+hex.workspace = true
+image.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+libraw-rs = { version = "0.0.4", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

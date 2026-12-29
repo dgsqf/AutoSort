@@ -1,0 +1,144 @@
+name: Cross-Platform Native Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  ORT_VERSION: "1.22.0"
+
+jobs:
+  test:
+    name: Cargo Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: raw_culler_rs
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: raw_culler_rs
+      - name: Run unit & end-to-end pipeline tests (--features mock-models)
+        run: cargo test --workspace --features culler-ui/mock-models
+
+  build-macos:
+    name: Build macOS (${{ matrix.target }})
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-14
+            ort_arch: osx-arm64
+            arch_label: arm64
+          - target: x86_64-apple-darwin
+            runner: macos-13
+            ort_arch: osx-x86_64
+            arch_label: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: raw_culler_rs
+      - name: Install dynamically linked LibRaw via Homebrew (LGPLv2.1 compliant)
+        run: brew install libraw
+      - name: Fetch official ONNX Runtime (${{ matrix.ort_arch }} with CoreML EP)
+        working-directory: raw_culler_rs
+        run: |
+          mkdir -p dist_libs
+          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-${{ matrix.ort_arch }}-${ORT_VERSION}.tgz" -o ort.tgz
+          tar -xzf ort.tgz
+          cp onnxruntime-${{ matrix.ort_arch }}-${ORT_VERSION}/lib/libonnxruntime.${ORT_VERSION}.dylib dist_libs/libonnxruntime.dylib
+          LIBRAW_PREFIX="$(brew --prefix libraw)"
+          cp -L "${LIBRAW_PREFIX}/lib/libraw_r.dylib" dist_libs/libraw_r.dylib
+      - name: Build release binary
+        working-directory: raw_culler_rs
+        run: cargo build --release -p culler-ui --target ${{ matrix.target }}
+      - name: Package macOS .app bundle & .dmg
+        working-directory: raw_culler_rs
+        run: |
+          chmod +x packaging/macos/bundle_dmg.sh
+          ./packaging/macos/bundle_dmg.sh "${{ matrix.target }}" "${{ matrix.arch_label }}"
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawCuller-macOS-${{ matrix.arch_label }}
+          path: raw_culler_rs/dist/*.dmg
+
+  build-windows:
+    name: Build Windows (x86_64-pc-windows-msvc)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: raw_culler_rs
+      - name: Fetch dynamically linked LibRaw & ONNX Runtime DirectML DLLs
+        working-directory: raw_culler_rs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist_libs | Out-Null
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/${env:ORT_VERSION}" -OutFile ort_dml.zip
+          Expand-Archive -Path ort_dml.zip -DestinationPath ort_dml -Force
+          Copy-Item "ort_dml/runtimes/win-x64/native/onnxruntime.dll" -Destination "dist_libs/onnxruntime.dll" -Force
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4" -OutFile dml.zip
+          Expand-Archive -Path dml.zip -DestinationPath dml_pkg -Force
+          Copy-Item "dml_pkg/bin/x64-win/DirectML.dll" -Destination "dist_libs/DirectML.dll" -Force
+          Invoke-WebRequest -Uri "https://www.libraw.org/data/LibRaw-0.21.3-Win64.zip" -OutFile libraw.zip
+          Expand-Archive -Path libraw.zip -DestinationPath libraw_pkg -Force
+          $rawDll = Get-ChildItem -Path libraw_pkg -Recurse -Filter "libraw_r.dll" | Select-Object -First 1
+          if ($null -ne $rawDll) {
+            Copy-Item $rawDll.FullName -Destination "dist_libs/libraw_r.dll" -Force
+          }
+      - name: Build release binary (.exe)
+        working-directory: raw_culler_rs
+        run: cargo build --release -p culler-ui --target x86_64-pc-windows-msvc
+      - name: Stage Windows distribution & build Inno Setup Installer
+        working-directory: raw_culler_rs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging, dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/raw-culler.exe" -Destination "staging/raw-culler.exe"
+          Copy-Item "models_manifest.json" -Destination "staging/models_manifest.json"
+          Copy-Item "dist_libs/*.dll" -Destination "staging/" -Force
+          iscc "packaging/windows/installer.iss"
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawCuller-Windows-x86_64
+          path: raw_culler_rs/dist/*.exe
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release_assets/*
+          generate_release_notes: true

@@ -1,0 +1,2085 @@
+import { AboutSlint, ScrollView, LineEdit, CheckBox } from "std-widgets.slint";
+
+export struct UiPhotoshoot {
+    id: int,
+    name: string,
+    date-text: string,
+    photo-count: int,
+    rejected-count: int,
+    status-text: string,
+    status-kind: string,
+    needs-sync: bool,
+    out-dir: string,
+    cover-image: image,
+    has-cover: bool,
+}
+
+export struct UiCategoryItem {
+    key: string,
+    label: string,
+    photo-count: int,
+    subject-count: int,
+}
+
+export struct UiSubjectCard {
+    id: int,
+    name: string,
+    category: string,
+    photo-count: int,
+    pose-count: int,
+    rejected-count: int,
+    top-score-text: string,
+    cover-image: image,
+    has-cover: bool,
+}
+
+export struct UiPhotoCard {
+    id: int,
+    pose-id: int,
+    subject-id: int,
+    filename: string,
+    filepath: string,
+    exif-summary: string,
+    final-score-text: string,
+    sharpness-text: string,
+    eyes-text: string,
+    exposure-text: string,
+    rating: int,
+    is-winner: bool,
+    is-rejected: bool,
+    eyes-closed: bool,
+    is-selected: bool,
+    thumb: image,
+    has-thumb: bool,
+}
+
+export struct UiPoseRow {
+    id: int,
+    name: string,
+    photo-count: int,
+    photos: [UiPhotoCard],
+}
+
+export struct UiTargetOption {
+    id: int,
+    label: string,
+    sublabel: string,
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> warning: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    min-width: label.preferred-width + 24px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? #2A2A2A :
+                  root.primary ? #E09F3E :
+                  root.danger ? #C0392B :
+                  root.warning ? #D35400 : #383838;
+    background: !root.enabled ? #1A1A1A :
+                ta.has-hover ? (root.primary ? #F0AF4E : root.danger ? #D9483B : root.warning ? #E67E22 : #2C2C2C) :
+                (root.primary ? #D4922A : root.danger ? #A93226 : root.warning ? #BA4A00 : #222222);
+
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: root.primary ? 700 : 500;
+        color: !root.enabled ? #5C5C5C :
+               root.primary ? #121212 : #EDEDED;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SubjectTile inherits Rectangle {
+    in property <UiSubjectCard> item;
+    callback open-subject(int);
+    callback rename-subject(int, string);
+    callback change-category(int, string);
+    callback request-merge(int, string);
+
+    property <bool> editing-name: false;
+    property <string> draft-name: root.item.name;
+
+    width: 248px;
+    height: 238px;
+    border-radius: 8px;
+    background: card-ta.has-hover ? #242424 : #1E1E1E;
+    border-width: 1px;
+    border-color: card-ta.has-hover ? #4A4A4A : #2C2C2C;
+
+    card-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (!root.editing-name) {
+                root.open-subject(root.item.id);
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                ctx-menu.show();
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // Cover thumbnail area
+        Rectangle {
+            height: 138px;
+            border-radius: 6px;
+            background: #141414;
+            clip: true;
+
+            if root.item.has-cover : Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.cover-image;
+                image-fit: cover;
+            }
+            if !root.item.has-cover : Text {
+                text: "No Active Preview";
+                color: #555555;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            // Top score badge
+            if root.item.top-score-text != "" : Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: score-lbl.preferred-width + 12px;
+                height: 22px;
+                border-radius: 4px;
+                background: #121212D8;
+                border-width: 1px;
+                border-color: #D4922A;
+
+                score-lbl := Text {
+                    text: "★ " + root.item.top-score-text;
+                    color: #F5B041;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Editable subject title + menu trigger
+        HorizontalLayout {
+            spacing: 6px;
+            height: 28px;
+
+            if !root.editing-name : Text {
+                text: root.item.name;
+                color: #F0F0F0;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            if root.editing-name : LineEdit {
+                text <=> root.draft-name;
+                font-size: 13px;
+                horizontal-stretch: 1;
+                accepted(val) => {
+                    root.editing-name = false;
+                    root.rename-subject(root.item.id, val);
+                }
+            }
+
+            if root.editing-name : ActionButton {
+                text: "Save";
+                primary: true;
+                clicked => {
+                    root.editing-name = false;
+                    root.rename-subject(root.item.id, root.draft-name);
+                }
+            }
+
+            if !root.editing-name : Rectangle {
+                width: 28px;
+                height: 26px;
+                border-radius: 4px;
+                background: menu-ta.has-hover ? #333333 : transparent;
+                Text {
+                    text: "⋮";
+                    color: #BBBBBB;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                menu-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ctx-menu.show(); }
+                }
+            }
+        }
+
+        // Counts metadata row
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.item.photo-count + " photos · " + root.item.pose-count + " poses";
+                color: #9A9A9A;
+                font-size: 12px;
+                horizontal-stretch: 1;
+            }
+            if root.item.rejected-count > 0 : Text {
+                text: root.item.rejected-count + " rej";
+                color: #E74C3C;
+                font-size: 11px;
+            }
+        }
+    }
+
+    ctx-menu := PopupWindow {
+        x: 36px;
+        y: 36px;
+        width: 196px;
+
+        Rectangle {
+            background: #222222;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #444444;
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 4px;
+
+                ActionButton {
+                    text: "Rename Subject";
+                    clicked => {
+                        root.draft-name = root.item.name;
+                        root.editing-name = true;
+                    }
+                }
+                ActionButton {
+                    text: "Move -> Portrait";
+                    clicked => { root.change-category(root.item.id, "portrait"); }
+                }
+                ActionButton {
+                    text: "Move -> Paysage";
+                    clicked => { root.change-category(root.item.id, "paysage"); }
+                }
+                ActionButton {
+                    text: "Move -> Animalier";
+                    clicked => { root.change-category(root.item.id, "animalier"); }
+                }
+                ActionButton {
+                    text: "Move -> Autre";
+                    clicked => { root.change-category(root.item.id, "autre"); }
+                }
+                ActionButton {
+                    text: "Merge Into Subject...";
+                    warning: true;
+                    clicked => { root.request-merge(root.item.id, root.item.name); }
+                }
+            }
+        }
+    }
+}
+
+component PhotoPoseCard inherits Rectangle {
+    in property <UiPhotoCard> photo;
+    callback select-photo(int, bool);
+    callback open-loupe(int);
+    callback toggle-reject(int);
+    callback rate-photo(int, int);
+
+    width: 244px;
+    height: 252px;
+    border-radius: 8px;
+    opacity: root.photo.is-rejected ? 0.52 : 1.0;
+    background: root.photo.is-selected ? #29241B :
+                ta.has-hover ? #242424 : #1A1A1A;
+    border-width: root.photo.is-selected || root.photo.is-winner ? 2px : 1px;
+    border-color: root.photo.is-selected ? #5DADE2 :
+                  root.photo.is-rejected ? #C0392B :
+                  root.photo.is-winner ? #F5B041 : #2E2E2E;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-photo(root.photo.id, false); }
+        double-clicked => { root.open-loupe(root.photo.id); }
+    }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+
+        Rectangle {
+            height: 146px;
+            border-radius: 5px;
+            background: #111111;
+            clip: true;
+
+            if root.photo.has-thumb : Image {
+                width: 100%;
+                height: 100%;
+                source: root.photo.thumb;
+                image-fit: contain;
+            }
+            if !root.photo.has-thumb : Text {
+                text: root.photo.filename;
+                color: #666666;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            // Multi-select toggle pill (top-left)
+            Rectangle {
+                x: 6px;
+                y: 6px;
+                width: 22px;
+                height: 22px;
+                border-radius: 4px;
+                background: root.photo.is-selected ? #3498DB : #121212CC;
+                border-width: 1px;
+                border-color: root.photo.is-selected ? #85C1E9 : #666666;
+
+                Text {
+                    text: root.photo.is-selected ? "✓" : "";
+                    color: #FFFFFF;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-photo(root.photo.id, true); }
+                }
+            }
+
+            // Winner / Rejected badge (top-right)
+            if root.photo.is-rejected : Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                width: 78px;
+                height: 20px;
+                border-radius: 4px;
+                background: #C0392BEE;
+                Text {
+                    text: "✕ REJECTED";
+                    color: #FFFFFF;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if !root.photo.is-rejected && root.photo.is-winner : Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                width: 82px;
+                height: 20px;
+                border-radius: 4px;
+                background: #D4922AEE;
+                Text {
+                    text: "★ 5 WINNER";
+                    color: #121212;
+                    font-size: 10px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Blink alert pill (bottom-left)
+            if root.photo.eyes-closed : Rectangle {
+                x: 6px;
+                y: parent.height - 24px;
+                width: 68px;
+                height: 18px;
+                border-radius: 3px;
+                background: #E67E22EE;
+                Text {
+                    text: "BLINK!";
+                    color: #121212;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Numeric score pill (bottom-right)
+            Rectangle {
+                x: parent.width - self.width - 6px;
+                y: parent.height - 24px;
+                width: sc-t.preferred-width + 12px;
+                height: 19px;
+                border-radius: 3px;
+                background: #121212DD;
+                border-width: 1px;
+                border-color: #3E3E3E;
+                sc-t := Text {
+                    text: root.photo.final-score-text;
+                    color: root.photo.is-winner ? #F5B041 : #EAEAEA;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Filename & star rating row
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: root.photo.filename;
+                color: #ECECEC;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.photo.rating >= 5 ? "★★★★★" :
+                      root.photo.rating == 4 ? "★★★★☆" :
+                      root.photo.rating == 3 ? "★★★☆☆" :
+                      root.photo.rating == 2 ? "★★☆☆☆" : "★☆☆☆☆";
+                color: root.photo.is-rejected ? #777777 : #F5B041;
+                font-size: 11px;
+            }
+        }
+
+        // Compact technical quality metrics (Sharpness, Eyes, Exposure)
+        Text {
+            text: "Sharp " + root.photo.sharpness-text + " · Eyes " + root.photo.eyes-text + " · Expo " + root.photo.exposure-text;
+            color: #9E9E9E;
+            font-size: 10px;
+            overflow: elide;
+        }
+
+        // Quick card actions
+        HorizontalLayout {
+            spacing: 4px;
+            Rectangle {
+                height: 22px;
+                border-radius: 4px;
+                background: loupe-ta.has-hover ? #2F2F2F : #222222;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Loupe";
+                    color: #CCCCCC;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                loupe-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-loupe(root.photo.id); }
+                }
+            }
+            Rectangle {
+                height: 22px;
+                width: 64px;
+                border-radius: 4px;
+                background: rej-ta.has-hover ? #922B21 : (root.photo.is-rejected ? #641E16 : #222222);
+                Text {
+                    text: root.photo.is-rejected ? "Unreject" : "Reject (X)";
+                    color: root.photo.is-rejected ? #FADBD8 : #CCCCCC;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rej-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-reject(root.photo.id); }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "RAW Culler — Local AI Photo Culling Studio";
+    min-width: 1180px;
+    min-height: 760px;
+    preferred-width: 1380px;
+    preferred-height: 860px;
+    background: #121212;
+
+    // -------------------------------------------------------------------------
+    // Top-Level View & Model Status Properties
+    // -------------------------------------------------------------------------
+    // "dashboard" | "progress" | "explorer"
+    in-out property <string> active-screen: "dashboard";
+    in-out property <string> license-tier-label: "Free Edition";
+    in-out property <string> status-toast: "";
+
+    // Background ONNX Model Manager Status Bar
+    in-out property <bool> models-ready: false;
+    in-out property <bool> models-failed: false;
+    in-out property <bool> models-downloading: false;
+    in-out property <float> models-progress: 0.0;
+    in-out property <string> models-status-text: "Verifying local ONNX models (SHA-256)...";
+    in-out property <string> models-speed-eta-text: "";
+
+    // Photoshoots Dashboard & "+ New Photoshoot" Modal
+    in-out property <[UiPhotoshoot]> photoshoots: [];
+    in-out property <bool> show-new-shoot-modal: false;
+    in-out property <string> new-shoot-name: "";
+    in-out property <string> new-shoot-sources-summary: "No RAW files or folders selected yet.";
+    in-out property <int> new-shoot-source-count: 0;
+    in-out property <bool> new-shoot-recursive: true;
+    in-out property <bool> export-copy-files: false;
+
+    // Pipeline Progress View
+    in-out property <string> pipeline-shoot-name: "";
+    in-out property <int> pipeline-phase-num: 1;
+    in-out property <string> pipeline-phase-title: "1. Ingesting RAW & Thumbnails";
+    in-out property <float> pipeline-progress: 0.0;
+    in-out property <string> pipeline-counter-text: "0 / 0";
+    in-out property <string> pipeline-current-item: "";
+    in-out property <string> pipeline-elapsed-text: "00:00";
+    in-out property <bool> show-pipeline-logs: true;
+    in-out property <[string]> pipeline-logs: [];
+
+    // 3-Level Explorer State
+    in-out property <int> current-shoot-id: 0;
+    in-out property <string> current-shoot-name: "";
+    in-out property <bool> current-shoot-needs-sync: false;
+    in-out property <string> current-shoot-out-dir: "";
+    // "subjects" (Level B) | "poses" (Level C) | "rejected"
+    in-out property <string> explorer-subview: "subjects";
+    in-out property <string> selected-category: "portrait";
+    in-out property <bool> hide-rejected: false;
+    in-out property <[UiCategoryItem]> categories: [];
+    in-out property <int> rejected-total-count: 0;
+
+    // Level B: Subjects Grid
+    in-out property <[UiSubjectCard]> subjects: [];
+    in-out property <bool> show-new-subject-modal: false;
+    in-out property <string> new-subject-name: "";
+    in-out property <bool> show-merge-modal: false;
+    in-out property <int> merge-source-subject-id: 0;
+    in-out property <string> merge-source-subject-name: "";
+    in-out property <[UiTargetOption]> merge-target-options: [];
+
+    // Level C: Subject Detail — Pose Rows & Selection
+    in-out property <int> current-subject-id: 0;
+    in-out property <string> current-subject-name: "";
+    in-out property <string> current-subject-category: "";
+    in-out property <[UiPoseRow]> pose-rows: [];
+    in-out property <[UiPhotoCard]> rejected-photos: [];
+    in-out property <int> selected-photo-count: 0;
+
+    // Move Photo(s) Modals
+    in-out property <bool> show-move-pose-modal: false;
+    in-out property <[UiTargetOption]> move-pose-options: [];
+    in-out property <bool> show-move-subject-modal: false;
+    in-out property <[UiTargetOption]> move-subject-options: [];
+    in-out property <string> move-new-subject-name: "";
+    in-out property <string> move-new-subject-category: "portrait";
+
+    // Loupe / Side-by-Side Compare Modal
+    in-out property <bool> show-loupe-modal: false;
+    in-out property <bool> loupe-compare-mode: false;
+    in-out property <UiPhotoCard> loupe-primary;
+    in-out property <UiPhotoCard> loupe-secondary;
+
+    // About Dialog (with AboutSlint for Royalty-Free 2.0 compliance)
+    in-out property <bool> show-about-modal: false;
+
+    // -------------------------------------------------------------------------
+    // Callbacks into Rust Controller
+    // -------------------------------------------------------------------------
+    callback retry-model-download();
+    callback open-new-shoot-modal();
+    callback pick-raw-files();
+    callback pick-raw-folders();
+    callback clear-picked-sources();
+    callback create-photoshoot(string, bool, bool);
+    callback start-culling-photoshoot(int);
+    callback open-photoshoot-explorer(int);
+    callback delete-photoshoot(int);
+    callback cancel-pipeline();
+    callback back-to-dashboard();
+
+    callback select-category(string);
+    callback select-rejected-filter();
+    callback toggle-hide-rejected(bool);
+    callback toggle-export-copy(bool);
+    callback export-sync-out();
+
+    callback open-subject(int);
+    callback back-to-subjects();
+    callback create-new-subject(string);
+    callback rename-subject(int, string);
+    callback change-subject-category(int, string);
+    callback request-merge-subject(int, string);
+    callback confirm-merge-subject(int, int);
+
+    callback select-photo(int, bool);
+    callback clear-photo-selection();
+    callback toggle-reject-selected();
+    callback toggle-reject-single(int);
+    callback rate-selected(int);
+    callback open-loupe(int);
+    callback toggle-loupe-compare();
+
+    callback open-move-to-pose-modal();
+    callback confirm-move-to-pose(int, bool);
+    callback open-move-to-subject-modal();
+    callback confirm-move-to-subject(int);
+    callback confirm-move-to-new-subject(string, string);
+
+    // Keyboard shortcut handler (`X` reject, `1..5` stars, `0` clear manual rating, `Space` loupe, `Esc` close)
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (root.show-new-shoot-modal || root.show-new-subject-modal || root.show-move-subject-modal) {
+                if (event.text == Key.Escape) {
+                    root.show-new-shoot-modal = false;
+                    root.show-new-subject-modal = false;
+                    root.show-move-subject-modal = false;
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                if (root.show-loupe-modal) {
+                    root.show-loupe-modal = false;
+                    return accept;
+                }
+                if (root.show-move-pose-modal || root.show-merge-modal || root.show-about-modal) {
+                    root.show-move-pose-modal = false;
+                    root.show-merge-modal = false;
+                    root.show-about-modal = false;
+                    return accept;
+                }
+            }
+            if (root.active-screen == "explorer" && root.selected-photo-count > 0) {
+                if (event.text == "x" || event.text == "X") {
+                    root.toggle-reject-selected();
+                    return accept;
+                }
+                if (event.text == "1") { root.rate-selected(1); return accept; }
+                if (event.text == "2") { root.rate-selected(2); return accept; }
+                if (event.text == "3") { root.rate-selected(3); return accept; }
+                if (event.text == "4") { root.rate-selected(4); return accept; }
+                if (event.text == "5") { root.rate-selected(5); return accept; }
+                if (event.text == "0") { root.rate-selected(0); return accept; }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            // =================================================================
+            // 1. Top Header & Background ONNX Model Status Bar
+            // =================================================================
+            Rectangle {
+                height: 52px;
+                background: #1A1A1A;
+                border-width: 1px;
+                border-color: #282828;
+
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "RAW CULLER";
+                            color: #F5B041;
+                            font-size: 15px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: tier-lbl.preferred-width + 14px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: #262626;
+                            border-width: 1px;
+                            border-color: #3A3A3A;
+                            tier-lbl := Text {
+                                text: root.license-tier-label;
+                                color: #BFBFBF;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Model Verification / Background Download Status Pill
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: #141414;
+                        border-width: 1px;
+                        border-color: root.models-ready ? #1E5631 :
+                                      root.models-failed ? #922B21 : #3A3A3A;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                width: 9px;
+                                height: 9px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 5px;
+                                background: root.models-ready ? #2ECC71 :
+                                            root.models-failed ? #E74C3C : #F5B041;
+                            }
+
+                            Text {
+                                text: root.models-status-text;
+                                color: root.models-failed ? #F1948A : #DCDCDC;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            if root.models-downloading : Rectangle {
+                                width: 140px;
+                                height: 8px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 4px;
+                                background: #2A2A2A;
+                                clip: true;
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width * clamp(root.models-progress, 0.0, 1.0);
+                                    height: 100%;
+                                    background: #F5B041;
+                                }
+                            }
+
+                            if root.models-speed-eta-text != "" : Text {
+                                text: root.models-speed-eta-text;
+                                color: #999999;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+
+                            if root.models-failed : ActionButton {
+                                text: "Retry";
+                                warning: true;
+                                clicked => { root.retry-model-download(); }
+                            }
+                        }
+                    }
+
+                    if root.status-toast != "" : Text {
+                        text: root.status-toast;
+                        color: #82E0AA;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    ActionButton {
+                        text: "About";
+                        clicked => { root.show-about-modal = true; }
+                    }
+                }
+            }
+
+            // =================================================================
+            // 2. Screen A — Photoshoots Dashboard
+            // =================================================================
+            if root.active-screen == "dashboard" : VerticalLayout {
+                vertical-stretch: 1;
+                padding: 24px;
+                spacing: 18px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Photoshoots";
+                            color: #F4F4F4;
+                            font-size: 22px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "100% Local & Non-Destructive RAW Culling · LibRaw Fast Previews · Adobe XMP Sidecars";
+                            color: #8C8C8C;
+                            font-size: 12px;
+                        }
+                    }
+
+                    CheckBox {
+                        text: "Export Copy (--copy) instead of Hardlink/Symlink";
+                        checked: root.export-copy-files;
+                        toggled => { root.toggle-export-copy(self.checked); }
+                    }
+
+                    ActionButton {
+                        text: "+ New Photoshoot";
+                        primary: true;
+                        clicked => { root.open-new-shoot-modal(); }
+                    }
+                }
+
+                if root.photoshoots.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: #181818;
+                    border-width: 1px;
+                    border-color: #2A2A2A;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        Text {
+                            text: "No Photoshoots Yet";
+                            color: #EAEAEA;
+                            font-size: 18px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Click '+ New Photoshoot' to select camera RAW folders (.CR2, .CR3, .NEF, .ARW, .RAF, .DNG, .ORF, .RW2).";
+                            color: #888888;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if root.photoshoots.length > 0 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 12px;
+                        for shoot in root.photoshoots : Rectangle {
+                            height: 118px;
+                            border-radius: 8px;
+                            background: #1E1E1E;
+                            border-width: 1px;
+                            border-color: shoot.needs-sync ? #D4922A : #2D2D2D;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 16px;
+
+                                // Cover thumbnail
+                                Rectangle {
+                                    width: 136px;
+                                    height: 94px;
+                                    border-radius: 6px;
+                                    background: #121212;
+                                    clip: true;
+
+                                    if shoot.has-cover : Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: shoot.cover-image;
+                                        image-fit: cover;
+                                    }
+                                    if !shoot.has-cover : Text {
+                                        text: "RAW";
+                                        color: #555555;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                // Metadata
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            text: shoot.name;
+                                            color: #F4F4F4;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                        }
+                                        Rectangle {
+                                            width: st-txt.preferred-width + 14px;
+                                            height: 20px;
+                                            border-radius: 4px;
+                                            background: shoot.status-kind == "ready" ? #1B4332 :
+                                                        shoot.status-kind == "error" ? #5C1A1B : #2C2C2C;
+                                            st-txt := Text {
+                                                text: shoot.status-text;
+                                                color: shoot.status-kind == "ready" ? #74C69D :
+                                                       shoot.status-kind == "error" ? #F1948A : #CCCCCC;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if shoot.needs-sync : Text {
+                                            text: "● Unsynced out/ edits";
+                                            color: #F5B041;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: shoot.date-text + " · " + shoot.photo-count + " RAW photos (" + shoot.rejected-count + " rejected)";
+                                        color: #A0A0A0;
+                                        font-size: 12px;
+                                    }
+                                    Text {
+                                        text: "Export target: " + shoot.out-dir;
+                                        color: #707070;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                // Actions
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+
+                                    if shoot.photo-count > 0 : ActionButton {
+                                        text: "Open Explorer";
+                                        clicked => { root.open-photoshoot-explorer(shoot.id); }
+                                    }
+
+                                    ActionButton {
+                                        text: shoot.photo-count > 0 ? "Re-Run Culling" : "Start Culling";
+                                        primary: true;
+                                        // Disabled ONLY until models pass SHA-256 verification!
+                                        enabled: root.models-ready;
+                                        clicked => { root.start-culling-photoshoot(shoot.id); }
+                                    }
+
+                                    ActionButton {
+                                        text: "Delete";
+                                        danger: true;
+                                        clicked => { root.delete-photoshoot(shoot.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =================================================================
+            // 3. Screen B — Non-Blocking 5-Phase Pipeline Progress View
+            // =================================================================
+            if root.active-screen == "progress" : VerticalLayout {
+                vertical-stretch: 1;
+                padding: 32px;
+                spacing: 18px;
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #1E1E1E;
+                    border-width: 1px;
+                    border-color: #303030;
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 16px;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text {
+                                    text: "Culling Photoshoot: " + root.pipeline-shoot-name;
+                                    color: #F5F5F5;
+                                    font-size: 20px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: root.pipeline-phase-title;
+                                    color: #F5B041;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                            }
+
+                            Text {
+                                text: "Elapsed: " + root.pipeline-elapsed-text;
+                                color: #B0B0B0;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+
+                            ActionButton {
+                                text: "Cancel Pipeline";
+                                danger: true;
+                                clicked => { root.cancel-pipeline(); }
+                            }
+                        }
+
+                        // 5-Phase Indicator Strip
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for p in [
+                                { num: 1, label: "1. Ingest RAW" },
+                                { num: 2, label: "2. CLIP 4-Cat" },
+                                { num: 3, label: "3. Cluster & Pose" },
+                                { num: 4, label: "4. Eye & Score" },
+                                { num: 5, label: "5. Export XMP" },
+                            ] : Rectangle {
+                                height: 30px;
+                                horizontal-stretch: 1;
+                                border-radius: 5px;
+                                background: root.pipeline-phase-num == p.num ? #D4922A :
+                                            root.pipeline-phase-num > p.num ? #1E4620 : #151515;
+                                border-width: 1px;
+                                border-color: root.pipeline-phase-num == p.num ? #F5B041 : #2C2C2C;
+                                Text {
+                                    text: p.label;
+                                    color: root.pipeline-phase-num == p.num ? #121212 :
+                                           root.pipeline-phase-num > p.num ? #82E0AA : #777777;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Progress bar
+                        Rectangle {
+                            height: 14px;
+                            border-radius: 7px;
+                            background: #121212;
+                            clip: true;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(root.pipeline-progress, 0.0, 1.0);
+                                height: 100%;
+                                background: #F5B041;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text {
+                                text: root.pipeline-current-item;
+                                color: #CCCCCC;
+                                font-size: 12px;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.pipeline-counter-text;
+                                color: #F0F0F0;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                        }
+
+                        // Collapsible logs header
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ActionButton {
+                                text: root.show-pipeline-logs ? "▼ Hide Engine Logs" : "▶ Show Engine Logs";
+                                clicked => { root.show-pipeline-logs = !root.show-pipeline-logs; }
+                            }
+                            Text {
+                                text: "Single-model RAM guard active: at most 1 ONNX session resident at a time";
+                                color: #7F8C8D;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.show-pipeline-logs : Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 6px;
+                            background: #121212;
+                            border-width: 1px;
+                            border-color: #262626;
+
+                            ScrollView {
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 4px;
+                                    for line in root.pipeline-logs : Text {
+                                        text: line;
+                                        color: #9EB3C2;
+                                        font-size: 11px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =================================================================
+            // 4. Screen C — 3-Level Photoshoot Explorer
+            // =================================================================
+            if root.active-screen == "explorer" : VerticalLayout {
+                vertical-stretch: 1;
+
+                // Explorer Top Toolbar
+                Rectangle {
+                    height: 48px;
+                    background: #181818;
+                    border-width: 1px;
+                    border-color: #282828;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+
+                        ActionButton {
+                            text: "← Photoshoots";
+                            clicked => { root.back-to-dashboard(); }
+                        }
+
+                        if root.explorer-subview == "poses" : ActionButton {
+                            text: "← Subjects (" + root.selected-category + ")";
+                            clicked => { root.back-to-subjects(); }
+                        }
+
+                        Text {
+                            text: root.explorer-subview == "poses" ?
+                                  (root.current-shoot-name + "  /  " + root.current-subject-name) :
+                                  root.current-shoot-name;
+                            color: #F2F2F2;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        CheckBox {
+                            text: "Hide Rejected";
+                            checked: root.hide-rejected;
+                            toggled => { root.toggle-hide-rejected(self.checked); }
+                        }
+
+                        CheckBox {
+                            text: "Copy RAW";
+                            checked: root.export-copy-files;
+                            toggled => { root.toggle-export-copy(self.checked); }
+                        }
+
+                        ActionButton {
+                            text: root.current-shoot-needs-sync ? "● Export / Sync out/" : "Export / Sync out/";
+                            primary: root.current-shoot-needs-sync;
+                            clicked => { root.export-sync-out(); }
+                        }
+                    }
+                }
+
+                // Main Split: Level A Sidebar | Level B/C Content
+                HorizontalLayout {
+                    vertical-stretch: 1;
+
+                    // Level A — Categories Sidebar + Rejected Filter
+                    Rectangle {
+                        width: 224px;
+                        background: #161616;
+                        border-width: 1px;
+                        border-color: #252525;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+
+                            Text {
+                                text: "CATEGORIES";
+                                color: #777777;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+
+                            for cat in root.categories : Rectangle {
+                                height: 42px;
+                                border-radius: 6px;
+                                background: (root.explorer-subview != "rejected" && root.selected-category == cat.key) ? #2A2418 :
+                                            cat-ta.has-hover ? #212121 : transparent;
+                                border-width: (root.explorer-subview != "rejected" && root.selected-category == cat.key) ? 1px : 0px;
+                                border-color: #D4922A;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: cat.label;
+                                        color: (root.explorer-subview != "rejected" && root.selected-category == cat.key) ? #F5B041 : #E0E0E0;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text {
+                                        text: cat.photo-count + " (" + cat.subject-count + ")";
+                                        color: #999999;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                cat-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-category(cat.key); }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: #282828; }
+
+                            // Rejected Filter Row
+                            Rectangle {
+                                height: 40px;
+                                border-radius: 6px;
+                                background: root.explorer-subview == "rejected" ? #381818 :
+                                            rej-nav-ta.has-hover ? #212121 : transparent;
+                                border-width: root.explorer-subview == "rejected" ? 1px : 0px;
+                                border-color: #C0392B;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: "✕ Rejected";
+                                        color: root.explorer-subview == "rejected" ? #F1948A : #CCCCCC;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text {
+                                        text: "" + root.rejected-total-count;
+                                        color: #E74C3C;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                rej-nav-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-rejected-filter(); }
+                                }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+
+                            // Keyboard Shortcut Cheat Sheet
+                            Rectangle {
+                                border-radius: 6px;
+                                background: #1E1E1E;
+                                border-width: 1px;
+                                border-color: #2A2A2A;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 4px;
+                                    Text { text: "SHORTCUTS"; color: #777777; font-size: 10px; font-weight: 700; }
+                                    Text { text: "X : Reject / Unreject"; color: #AAAAAA; font-size: 11px; }
+                                    Text { text: "1–5 : Manual Star Rating"; color: #AAAAAA; font-size: 11px; }
+                                    Text { text: "0 : Auto Score Rating"; color: #AAAAAA; font-size: 11px; }
+                                    Text { text: "Dbl-Click : Loupe Compare"; color: #AAAAAA; font-size: 11px; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Content Area (Level B Subjects | Level C Pose Rows | Rejected)
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+
+                        // Manual Correction Action Bar when photo(s) are selected
+                        if (root.explorer-subview == "poses" || root.explorer-subview == "rejected") && root.selected-photo-count > 0 : Rectangle {
+                            height: 46px;
+                            background: #232018;
+                            border-width: 1px;
+                            border-color: #D4922A;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: root.selected-photo-count + " selected";
+                                    color: #F5B041;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                ActionButton {
+                                    text: "Reject / Unreject (X)";
+                                    danger: true;
+                                    clicked => { root.toggle-reject-selected(); }
+                                }
+
+                                ActionButton { text: "1★"; clicked => { root.rate-selected(1); } }
+                                ActionButton { text: "2★"; clicked => { root.rate-selected(2); } }
+                                ActionButton { text: "3★"; clicked => { root.rate-selected(3); } }
+                                ActionButton { text: "4★"; clicked => { root.rate-selected(4); } }
+                                ActionButton { text: "5★"; clicked => { root.rate-selected(5); } }
+
+                                ActionButton {
+                                    text: "Move to Pose...";
+                                    clicked => { root.open-move-to-pose-modal(); }
+                                }
+                                ActionButton {
+                                    text: "Move to Subject...";
+                                    clicked => { root.open-move-to-subject-modal(); }
+                                }
+
+                                Rectangle { horizontal-stretch: 1; }
+
+                                ActionButton {
+                                    text: "Clear";
+                                    clicked => { root.clear-photo-selection(); }
+                                }
+                            }
+                        }
+
+                        // Level B — Subjects Folder Grid
+                        if root.explorer-subview == "subjects" : VerticalLayout {
+                            vertical-stretch: 1;
+                            padding: 18px;
+                            spacing: 14px;
+
+                            HorizontalLayout {
+                                Text {
+                                    text: "Subjects in '" + root.selected-category + "' (" + root.subjects.length + ") — Right-click or click ⋮ to Rename, Change Category, or Merge";
+                                    color: #CCCCCC;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    text: "+ New Subject";
+                                    primary: true;
+                                    clicked => {
+                                        root.new-subject-name = "";
+                                        root.show-new-subject-modal = true;
+                                    }
+                                }
+                            }
+
+                            if root.subjects.length == 0 : Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: 8px;
+                                background: #181818;
+                                Text {
+                                    text: "No subjects in this category yet. Click '+ New Subject' or move photos here.";
+                                    color: #777777;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.subjects.length > 0 : ScrollView {
+                                vertical-stretch: 1;
+                                // Responsive multi-column wrap grid using VerticalLayout + HorizontalLayout rows of 4 cards
+                                VerticalLayout {
+                                    spacing: 14px;
+                                    // Render up to flexible rows by flowing cards cleanly
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        alignment: start;
+                                        for subj[idx] in root.subjects : VerticalLayout {
+                                            if idx < 4 : SubjectTile {
+                                                item: subj;
+                                                open-subject(id) => { root.open-subject(id); }
+                                                rename-subject(id, val) => { root.rename-subject(id, val); }
+                                                change-category(id, cat) => { root.change-subject-category(id, cat); }
+                                                request-merge(id, nm) => { root.request-merge-subject(id, nm); }
+                                            }
+                                        }
+                                    }
+                                    if root.subjects.length > 4 : HorizontalLayout {
+                                        spacing: 14px;
+                                        alignment: start;
+                                        for subj[idx] in root.subjects : VerticalLayout {
+                                            if idx >= 4 && idx < 8 : SubjectTile {
+                                                item: subj;
+                                                open-subject(id) => { root.open-subject(id); }
+                                                rename-subject(id, val) => { root.rename-subject(id, val); }
+                                                change-category(id, cat) => { root.change-subject-category(id, cat); }
+                                                request-merge(id, nm) => { root.request-merge-subject(id, nm); }
+                                            }
+                                        }
+                                    }
+                                    if root.subjects.length > 8 : HorizontalLayout {
+                                        spacing: 14px;
+                                        alignment: start;
+                                        for subj[idx] in root.subjects : VerticalLayout {
+                                            if idx >= 8 && idx < 12 : SubjectTile {
+                                                item: subj;
+                                                open-subject(id) => { root.open-subject(id); }
+                                                rename-subject(id, val) => { root.rename-subject(id, val); }
+                                                change-category(id, cat) => { root.change-subject-category(id, cat); }
+                                                request-merge(id, nm) => { root.request-merge-subject(id, nm); }
+                                            }
+                                        }
+                                    }
+                                    if root.subjects.length > 12 : HorizontalLayout {
+                                        spacing: 14px;
+                                        alignment: start;
+                                        for subj[idx] in root.subjects : VerticalLayout {
+                                            if idx >= 12 : SubjectTile {
+                                                item: subj;
+                                                open-subject(id) => { root.open-subject(id); }
+                                                rename-subject(id, val) => { root.rename-subject(id, val); }
+                                                change-category(id, cat) => { root.change-subject-category(id, cat); }
+                                                request-merge(id, nm) => { root.request-merge-subject(id, nm); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Level C — Subject Detail: Horizontal Scrollable Pose Rows
+                        if root.explorer-subview == "poses" : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 18px;
+
+                                for pose in root.pose-rows : Rectangle {
+                                    border-radius: 8px;
+                                    background: #181818;
+                                    border-width: 1px;
+                                    border-color: #282828;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text {
+                                                text: pose.name;
+                                                color: #F2F2F2;
+                                                font-size: 14px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: pose.photo-count + " photos (sorted left-to-right by score)";
+                                                color: #888888;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        ScrollView {
+                                            height: 266px;
+                                            HorizontalLayout {
+                                                spacing: 12px;
+                                                alignment: start;
+                                                for ph in pose.photos : PhotoPoseCard {
+                                                    photo: ph;
+                                                    select-photo(id, multi) => {
+                                                        key-scope.focus();
+                                                        root.select-photo(id, multi);
+                                                    }
+                                                    open-loupe(id) => { root.open-loupe(id); }
+                                                    toggle-reject(id) => { root.toggle-reject-single(id); }
+                                                    rate-photo(id, r) => {
+                                                        root.select-photo(id, false);
+                                                        root.rate-selected(r);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rejected Filter View
+                        if root.explorer-subview == "rejected" : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+                                Text {
+                                    text: "Rejected Photos (" + root.rejected-photos.length + ") — Non-destructive: select and press X or click Unreject to restore";
+                                    color: #E6B0AA;
+                                    font-size: 13px;
+                                }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    for ph in root.rejected-photos : PhotoPoseCard {
+                                        photo: ph;
+                                        select-photo(id, multi) => {
+                                            key-scope.focus();
+                                            root.select-photo(id, multi);
+                                        }
+                                        open-loupe(id) => { root.open-loupe(id); }
+                                        toggle-reject(id) => { root.toggle-reject-single(id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 1: "+ New Photoshoot" with Native OS File/Folder Pickers (`rfd`)
+        // =====================================================================
+        if root.show-new-shoot-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 540px;
+                height: 360px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+
+                    Text {
+                        text: "New RAW Photoshoot";
+                        color: #F5F5F5;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Photoshoot Name"; color: #BBBBBB; font-size: 12px; }
+                        shoot-name-edit := LineEdit {
+                            text <=> root.new-shoot-name;
+                            placeholder-text: "e.g. Alpine Wedding — Ceremony & Portraits";
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        ActionButton {
+                            text: "Select Folder(s)...";
+                            clicked => { root.pick-raw-folders(); }
+                        }
+                        ActionButton {
+                            text: "Select RAW Files...";
+                            clicked => { root.pick-raw-files(); }
+                        }
+                        ActionButton {
+                            text: "Clear";
+                            clicked => { root.clear-picked-sources(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 68px;
+                        border-radius: 6px;
+                        background: #141414;
+                        border-width: 1px;
+                        border-color: #2C2C2C;
+                        HorizontalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.new-shoot-sources-summary;
+                                color: #CCCCCC;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    CheckBox {
+                        text: "Recursive folder scan (include all subfolders)";
+                        checked <=> root.new-shoot-recursive;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        ActionButton {
+                            text: "Cancel";
+                            clicked => { root.show-new-shoot-modal = false; }
+                        }
+                        ActionButton {
+                            text: "Save Draft";
+                            enabled: root.new-shoot-source-count > 0;
+                            clicked => {
+                                root.create-photoshoot(root.new-shoot-name, root.new-shoot-recursive, false);
+                            }
+                        }
+                        ActionButton {
+                            text: "Start Culling";
+                            primary: true;
+                            // Disabled until ONNX models pass SHA-256 verification!
+                            enabled: root.models-ready && root.new-shoot-source-count > 0;
+                            clicked => {
+                                root.create-photoshoot(root.new-shoot-name, root.new-shoot-recursive, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 2: "+ New Subject"
+        // =====================================================================
+        if root.show-new-subject-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 400px;
+                height: 190px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 14px;
+                    Text {
+                        text: "Create New Subject in '" + root.selected-category + "'";
+                        color: #F2F2F2;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    LineEdit {
+                        text <=> root.new-subject-name;
+                        placeholder-text: "Subject folder name (e.g. Bride Solo)";
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+                        ActionButton {
+                            text: "Cancel";
+                            clicked => { root.show-new-subject-modal = false; }
+                        }
+                        ActionButton {
+                            text: "Create Subject";
+                            primary: true;
+                            clicked => {
+                                root.show-new-subject-modal = false;
+                                root.create-new-subject(root.new-subject-name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 3: Merge Subject Into Target Subject
+        // =====================================================================
+        if root.show-merge-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 460px;
+                height: 360px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text {
+                        text: "Merge '" + root.merge-source-subject-name + "' Into:";
+                        color: #F2F2F2;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for opt in root.merge-target-options : ActionButton {
+                                text: opt.label + "  (" + opt.sublabel + ")";
+                                clicked => {
+                                    root.show-merge-modal = false;
+                                    root.confirm-merge-subject(root.merge-source-subject-id, opt.id);
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        ActionButton {
+                            text: "Cancel";
+                            clicked => { root.show-merge-modal = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 4: Move Selected Photo(s) to Pose or New Pose
+        // =====================================================================
+        if root.show-move-pose-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 440px;
+                height: 360px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text {
+                        text: "Move " + root.selected-photo-count + " Photo(s) to Pose";
+                        color: #F2F2F2;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    ActionButton {
+                        text: "+ Create & Move to New Pose";
+                        primary: true;
+                        clicked => {
+                            root.show-move-pose-modal = false;
+                            root.confirm-move-to-pose(0, true);
+                        }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for opt in root.move-pose-options : ActionButton {
+                                text: opt.label + "  (" + opt.sublabel + ")";
+                                clicked => {
+                                    root.show-move-pose-modal = false;
+                                    root.confirm-move-to-pose(opt.id, false);
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        ActionButton {
+                            text: "Cancel";
+                            clicked => { root.show-move-pose-modal = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 5: Move Selected Photo(s) to Subject (Across Categories) or New Subject
+        // =====================================================================
+        if root.show-move-subject-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 500px;
+                height: 440px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    Text {
+                        text: "Move " + root.selected-photo-count + " Photo(s) to Subject";
+                        color: #F2F2F2;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+
+                    // Create New Subject across any category
+                    Rectangle {
+                        border-radius: 6px;
+                        background: #151515;
+                        border-width: 1px;
+                        border-color: #2D2D2D;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Text { text: "Or Create New Subject:"; color: #BBBBBB; font-size: 12px; }
+                            LineEdit {
+                                text <=> root.move-new-subject-name;
+                                placeholder-text: "New subject name...";
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for c in ["portrait", "paysage", "animalier", "autre"] : ActionButton {
+                                    text: c;
+                                    primary: root.move-new-subject-category == c;
+                                    clicked => { root.move-new-subject-category = c; }
+                                }
+                                ActionButton {
+                                    text: "+ Create & Move";
+                                    warning: true;
+                                    clicked => {
+                                        root.show-move-subject-modal = false;
+                                        root.confirm-move-to-new-subject(root.move-new-subject-name, root.move-new-subject-category);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for opt in root.move-subject-options : ActionButton {
+                                text: opt.label + "  [" + opt.sublabel + "]";
+                                clicked => {
+                                    root.show-move-subject-modal = false;
+                                    root.confirm-move-to-subject(opt.id);
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        ActionButton {
+                            text: "Cancel";
+                            clicked => { root.show-move-subject-modal = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 6: Loupe & Side-by-Side Compare View
+        // =====================================================================
+        if root.show-loupe-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0B0B0BF2;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: root.loupe-compare-mode ?
+                              ("Side-by-Side Compare: " + root.loupe-primary.filename + "  vs  " + root.loupe-secondary.filename) :
+                              ("Loupe Inspect: " + root.loupe-primary.filename);
+                        color: #F5F5F5;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.loupe-secondary.id > 0 && root.loupe-secondary.id != root.loupe-primary.id : ActionButton {
+                        text: root.loupe-compare-mode ? "Single Loupe" : "Side-by-Side vs Pose Winner";
+                        primary: !root.loupe-compare-mode;
+                        clicked => { root.toggle-loupe-compare(); }
+                    }
+                    ActionButton {
+                        text: root.loupe-primary.is-rejected ? "Unreject (X)" : "Reject (X)";
+                        danger: true;
+                        clicked => { root.toggle-reject-single(root.loupe-primary.id); }
+                    }
+                    ActionButton {
+                        text: "Close (Esc)";
+                        clicked => { root.show-loupe-modal = false; }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 14px;
+
+                    // Primary photo pane
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 8px;
+                        background: #161616;
+                        border-width: 1px;
+                        border-color: #333333;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            if root.loupe-primary.has-thumb : Image {
+                                vertical-stretch: 1;
+                                source: root.loupe-primary.thumb;
+                                image-fit: contain;
+                            }
+                            Text {
+                                text: root.loupe-primary.filename + "  |  Score " + root.loupe-primary.final-score-text +
+                                      "  |  Sharp " + root.loupe-primary.sharpness-text +
+                                      "  |  Eyes " + root.loupe-primary.eyes-text +
+                                      "  |  Expo " + root.loupe-primary.exposure-text +
+                                      "  |  " + root.loupe-primary.exif-summary;
+                                color: #CCCCCC;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Secondary comparison pane (Pose Winner or 2nd selected photo)
+                    if root.loupe-compare-mode && root.loupe-secondary.id > 0 : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 8px;
+                        background: #161616;
+                        border-width: 2px;
+                        border-color: #D4922A;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            if root.loupe-secondary.has-thumb : Image {
+                                vertical-stretch: 1;
+                                source: root.loupe-secondary.thumb;
+                                image-fit: contain;
+                            }
+                            Text {
+                                text: "★ REFERENCE: " + root.loupe-secondary.filename + "  |  Score " + root.loupe-secondary.final-score-text +
+                                      "  |  Sharp " + root.loupe-secondary.sharpness-text +
+                                      "  |  Eyes " + root.loupe-secondary.eyes-text +
+                                      "  |  Expo " + root.loupe-secondary.exposure-text;
+                                color: #F5B041;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // Modal 7: About Dialog featuring `AboutSlint` (Royalty-Free 2.0)
+        // =====================================================================
+        if root.show-about-modal : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000AA;
+            TouchArea {}
+
+            Rectangle {
+                width: 480px;
+                height: 430px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: #1E1E1E;
+                border-width: 1px;
+                border-color: #3D3D3D;
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "RAW Culler v0.2.0 (" + root.license-tier-label + ")";
+                        color: #F5F5F5;
+                        font-size: 18px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "100% Local AI Photo Culling Engine\n• ONNX Runtime (ort 2.0.0-rc.15): CoreML / DirectML / CPU\n• Dynamically Linked LibRaw (LGPLv2.1 Compliant)\n• Non-Destructive RAW Links & Adobe XMP Sidecars";
+                        color: #B0B0B0;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+
+                    Rectangle {
+                        border-radius: 8px;
+                        background: #151515;
+                        vertical-stretch: 1;
+                        AboutSlint {}
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: "Close";
+                            primary: true;
+                            clicked => { root.show-about-modal = false; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

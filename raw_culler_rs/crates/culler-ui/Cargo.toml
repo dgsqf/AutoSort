@@ -1,0 +1,33 @@
+[package]
+name = "culler-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "raw-culler"
+path = "src/main.rs"
+
+[features]
+default = []
+mock-models = ["culler-pipeline/mock-models", "culler-models/mock-models"]
+
+[dependencies]
+culler-core.workspace = true
+culler-db.workspace = true
+culler-raw.workspace = true
+culler-models.workspace = true
+culler-pipeline.workspace = true
+slint.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+image.workspace = true
+chrono.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

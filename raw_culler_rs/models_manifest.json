@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "allowed_domains": [
+    "huggingface.co"
+  ],
+  "models": [
+    {
+      "key": "clip_visual",
+      "filename": "clip_vit_b32_visual.onnx",
+      "url": "https://huggingface.co/Qdrant/clip-ViT-B-32-vision/resolve/main/model.onnx",
+      "byte_size": 351686194,
+      "sha256": "c68d3d9a200ddd2a8c8a5510b576d4c94d1ae383bf8b36dd8c084f94e1fb4d63",
+      "description": "CLIP ViT-B/32 Image Encoder (ONNX)"
+    },
+    {
+      "key": "clip_text",
+      "filename": "clip_vit_b32_text.onnx",
+      "url": "https://huggingface.co/Qdrant/clip-ViT-B-32-text/resolve/main/model.onnx",
+      "byte_size": 254102519,
+      "sha256": "4dbe762b11e36488304471e439cde89da053ad7acaddbf9e096745d142ec8d8b",
+      "description": "CLIP ViT-B/32 Text Encoder (ONNX)"
+    },
+    {
+      "key": "clip_tokenizer",
+      "filename": "clip_tokenizer.json",
+      "url": "https://huggingface.co/openai/clip-vit-base-patch32/resolve/3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/tokenizer.json",
+      "byte_size": 2224041,
+      "sha256": "b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842",
+      "description": "OpenAI CLIP BPE Tokenizer JSON"
+    },
+    {
+      "key": "dinov2",
+      "filename": "dinov2_vits14.onnx",
+      "url": "https://huggingface.co/Xenova/dinov2-small/resolve/main/onnx/model.onnx",
+      "byte_size": 88459888,
+      "sha256": "83141175ec78b4ff9a2bb58a4c7c264ba0054d1c2e122e5a8114b79a8d4179ea",
+      "description": "Meta DINOv2-small ViT-S/14 (ONNX)"
+    },
+    {
+      "key": "insightface_det",
+      "filename": "buffalo_s_det.onnx",
+      "url": "https://huggingface.co/immich-app/buffalo_s/resolve/main/detection/model.onnx",
+      "byte_size": 2524817,
+      "sha256": "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a",
+      "description": "InsightFace buffalo_s SCRFD-500MF Face Detector (ONNX)"
+    },
+    {
+      "key": "insightface_rec",
+      "filename": "buffalo_s_rec.onnx",
+      "url": "https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx",
+      "byte_size": 13616099,
+      "sha256": "9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f",
+      "description": "InsightFace buffalo_s ArcFace Recognition (ONNX)"
+    },
+    {
+      "key": "facemesh",
+      "filename": "mediapipe_facemesh.onnx",
+      "url": "https://huggingface.co/qualcomm/MediaPipe-Face-Detection/resolve/512298f83869d2254b30c4ed824f3bfa004d3a50/MediaPipeFaceLandmarkDetector.onnx",
+      "byte_size": 2447886,
+      "sha256": "3482ce52873546a94a05c2fb9d38e3499adba87a7c55745061cb8a375ee838df",
+      "description": "MediaPipe Face Landmark Detector 468-pt (ONNX)"
+    }
+  ]
+}

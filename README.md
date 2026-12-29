@@ -7,11 +7,7 @@
 ```text
 AutoSort/
 ├── raw_culler_rs/          # Rust Cargo workspace (core, db, raw, models, pipeline, ui)
-├── models/                 # Downloaded ONNX models, tokenizer & CLIP text cache (.json)
-├── photo/                  # Sample RAW (.ARW) photos
 ├── .github/workflows/      # CI/CD release workflow (macOS .dmg & Windows installer)
-├── .cargo/                 # Local Cargo config & registry cache
-├── .rustup/                # Local Rust toolchain
 └── README.md
 ```
 

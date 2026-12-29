@@ -1,0 +1,72 @@
+// Dark Studio Neutral — Pro Photography Design Tokens
+// Inspired by Capture One & Narrative Select: calm, minimal, color-accurate.
+
+export global Theme {
+    // -------------------------------------------------------------------------
+    // Surfaces & Hairlines
+    // -------------------------------------------------------------------------
+    /// Neutral dark charcoal canvas (avoids pure #000000 contrast bias)
+    out property <color> bg-canvas: #181818;
+    /// Panels, sidebars, top/bottom chrome, and modal sheets
+    out property <color> bg-panel: #202020;
+    /// Subtle elevated interactive surface (hover rows, buttons, inputs)
+    out property <color> bg-elevated: #282828;
+    /// Recessed inset surface (empty image slots, scope plots, fields)
+    out property <color> bg-inset: #141414;
+    /// Scrim backdrop for modals (charcoal-tinted, not pure black)
+    out property <color> bg-scrim: #181818CC;
+    /// Thin hairline divider (no heavy drop shadows)
+    out property <color> border: #2E2E2E;
+    /// Stronger focus/hover border
+    out property <color> border-strong: #454545;
+
+    // -------------------------------------------------------------------------
+    // Typography
+    // -------------------------------------------------------------------------
+    out property <string> font-sans: "Inter";
+    out property <color> text-primary: #E5E5E5;
+    out property <color> text-secondary: #8E8E8E;
+    out property <color> text-muted: #6E6E6E;
+    out property <color> text-on-accent: #181818;
+
+    out property <length> text-xs: 10px;
+    out property <length> text-sm: 11px;
+    out property <length> text-base: 12px;
+    out property <length> text-md: 13px;
+    out property <length> text-lg: 15px;
+    out property <length> text-xl: 20px;
+
+    // -------------------------------------------------------------------------
+    // Accents (used sparingly)
+    // -------------------------------------------------------------------------
+    /// Pick / Winner / Active gold accent
+    out property <color> accent-pick: #D99B26;
+    out property <color> accent-pick-hover: #E6AD3E;
+    out property <color> accent-pick-tint: #D99B261F;
+    /// Reject / Destructive muted red
+    out property <color> accent-reject: #C24141;
+    out property <color> accent-reject-hover: #D45252;
+    out property <color> accent-reject-tint: #C2414124;
+    /// Highlight clipping indicator
+    out property <color> badge-highlight: #D97706;
+    /// Shadow clipping indicator
+    out property <color> badge-shadow: #60A5FA;
+    /// Positive / Ready status (calm muted sage)
+    out property <color> status-ready: #5FA87A;
+    /// Subtle focus ring for keyboard navigation
+    out property <color> focus-ring: #D99B2699;
+
+    // -------------------------------------------------------------------------
+    // Radii & Spacing
+    // -------------------------------------------------------------------------
+    out property <length> radius-thumb: 4px;
+    out property <length> radius-control: 4px;
+    out property <length> radius-panel: 6px;
+    out property <length> radius-modal: 8px;
+
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 24px;
+}

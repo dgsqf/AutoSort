@@ -1,4 +1,5 @@
 import { AboutSlint, ScrollView, LineEdit, CheckBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct UiPhotoshoot {
     id: int,
@@ -51,6 +52,7 @@ export struct UiPhotoCard {
     rating: int,
     is-manual-rating: bool,
     is-rejected: bool,
+    is-winner: bool,
     eyes-closed: bool,
     is-selected: bool,
     is-focused: bool,
@@ -92,18 +94,18 @@ component ActionButton inherits Rectangle {
     in property <bool> has-icon: false;
     callback clicked();
 
-    height: root.compact ? 26px : 32px;
-    min-width: content-row.preferred-width + (root.compact ? 16px : 24px);
-    border-radius: 6px;
-    border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus ? #85C1E9 :
-                  !root.enabled ? #333333 :
-                  root.primary ? #E09F3E :
-                  root.danger ? #C0392B :
-                  root.warning ? #D35400 : #444444;
-    background: !root.enabled ? #1A1A1A :
-                ta.has-hover ? (root.primary ? #F0AF4E : root.danger ? #D9483B : root.warning ? #E67E22 : #303030) :
-                (root.primary ? #D4922A : root.danger ? #A93226 : root.warning ? #BA4A00 : #242424);
+    height: root.compact ? 26px : 30px;
+    min-width: content-row.preferred-width + (root.compact ? 14px : 22px);
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.focus-ring :
+                  !root.enabled ? Theme.border :
+                  root.primary ? Theme.accent-pick :
+                  root.danger ? Theme.accent-reject :
+                  root.warning ? Theme.badge-highlight : Theme.border;
+    background: !root.enabled ? Theme.bg-canvas :
+                ta.has-hover ? (root.primary ? Theme.accent-pick-hover : root.danger ? Theme.accent-reject-hover : root.warning ? #E58A1E : Theme.bg-elevated) :
+                (root.primary ? Theme.accent-pick : root.danger ? Theme.accent-reject : root.warning ? Theme.badge-highlight : Theme.bg-panel);
 
     accessible-role: button;
     accessible-label: root.text;
@@ -136,17 +138,17 @@ component ActionButton inherits Rectangle {
                 width: root.compact ? 12px : 14px;
                 height: root.compact ? 12px : 14px;
                 source: root.icon;
-                colorize: !root.enabled ? #8A8A8A :
-                          root.primary ? #121212 : #F0F0F0;
+                colorize: !root.enabled ? Theme.text-muted :
+                          root.primary ? Theme.text-on-accent : Theme.text-primary;
                 image-fit: contain;
             }
         }
         Text {
             text: root.text;
-            font-size: root.compact ? 11px : 12px;
-            font-weight: root.primary ? 700 : 500;
-            color: !root.enabled ? #8A8A8A :
-                   root.primary ? #121212 : #F0F0F0;
+            font-size: root.compact ? Theme.text-sm : Theme.text-base;
+            font-weight: root.primary ? 600 : 500;
+            color: !root.enabled ? Theme.text-muted :
+                   root.primary ? Theme.text-on-accent : Theme.text-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -231,15 +233,10 @@ component SubjectTile inherits Rectangle {
     }
 
     width: 248px;
-    height: 238px;
-    border-radius: 8px;
-    background: root.is-drop-target ? #2B2416 :
-                card-ta.has-hover ? #252525 : #1E1E1E;
-    border-width: root.is-drop-target || root.item.is-focused || subj-fs.has-focus ? 2px : 1px;
-    border-color: root.is-drop-target ? #F5B041 :
-                  subj-fs.has-focus || root.item.is-focused ? #5DADE2 :
-                  root.can-accept-drop ? #7A6338 :
-                  card-ta.has-hover ? #555555 : #2F2F2F;
+    height: 214px;
+    border-radius: Theme.radius-thumb;
+    background: transparent;
+    border-width: 0px;
 
     accessible-role: button;
     accessible-label: root.item.name + ", " + root.item.photo-count + (root.item.photo-count == 1 ? " photo" : " photos");
@@ -317,14 +314,14 @@ component SubjectTile inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 10px;
+        padding: 0px;
         spacing: 8px;
 
-        // Cover thumbnail area
+        // Borderless 4px-rounded cover thumbnail directly on #181818
         Rectangle {
-            height: 138px;
-            border-radius: 6px;
-            background: #141414;
+            height: 158px;
+            border-radius: Theme.radius-thumb;
+            background: Theme.bg-panel;
             clip: true;
 
             if root.item.has-cover : Image {
@@ -334,173 +331,160 @@ component SubjectTile inherits Rectangle {
                 image-fit: cover;
             }
             if !root.item.has-cover : Text {
-                text: "No Active Preview";
-                color: #969696;
-                font-size: 12px;
+                text: "No preview";
+                color: Theme.text-secondary;
+                font-size: Theme.text-base;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
 
-            // Drop hint overlay when dragging a subject/photo over this tile
+            // Subtle gold focus/drop border ring inside thumbnail
+            if root.is-drop-target || root.item.is-focused || subj-fs.has-focus : Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Theme.radius-thumb;
+                border-width: 2px;
+                border-color: Theme.accent-pick;
+                background: transparent;
+            }
+
+            // Subtle drop hint overlay when dragging a subject/photo over this tile
             if root.is-drop-target : Rectangle {
                 width: 100%;
                 height: 100%;
-                background: #D4922A55;
+                background: #D99B2644;
                 Text {
                     text: root.active-drag-kind == "subject" ? "Drop to merge" : "Drop to move here";
-                    color: #FFFFFF;
-                    font-size: 12px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            // Top score badge
-            if root.item.top-score-text != "" : Rectangle {
-                x: parent.width - self.width - 8px;
-                y: 8px;
-                width: score-lbl.preferred-width + 12px;
-                height: 22px;
-                border-radius: 4px;
-                background: #121212E0;
-                border-width: 1px;
-                border-color: #D4922A;
-
-                score-lbl := Text {
-                    text: "★ " + root.item.top-score-text;
-                    color: #F5B041;
-                    font-size: 11px;
-                    font-weight: 700;
+                    color: Theme.text-primary;
+                    font-size: Theme.text-base;
+                    font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
             }
         }
 
-        // Editable subject title + subtle anchored overflow trigger
-        HorizontalLayout {
-            spacing: 4px;
-            height: 28px;
+        // Title + quiet muted count underneath (inline-editable on double-click / F2)
+        VerticalLayout {
+            spacing: 2px;
+            padding-left: 2px;
+            padding-right: 2px;
 
-            if !root.editing-name : Rectangle {
-                horizontal-stretch: 1;
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.item.name;
-                    color: #F0F0F0;
-                    font-size: 14px;
-                    font-weight: 600;
-                    overflow: elide;
-                    vertical-alignment: center;
+            HorizontalLayout {
+                spacing: 4px;
+                height: 22px;
+
+                if !root.editing-name : Rectangle {
+                    horizontal-stretch: 1;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.item.name;
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 500;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-subject(root.item.id);
+                            root.restore-focus();
+                        }
+                        double-clicked => {
+                            root.draft-name = root.item.name;
+                            root.editing-name = true;
+                        }
+                    }
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.select-subject(root.item.id);
+
+                if root.editing-name : InlineRenameField {
+                    horizontal-stretch: 1;
+                    text <=> root.draft-name;
+                    accepted(val) => {
+                        root.editing-name = false;
+                        root.rename-subject(root.item.id, val);
                         root.restore-focus();
                     }
-                    double-clicked => {
+                    canceled() => {
+                        root.editing-name = false;
                         root.draft-name = root.item.name;
-                        root.editing-name = true;
+                        root.cancel-inline-rename();
+                        root.restore-focus();
                     }
                 }
-            }
 
-            if root.editing-name : InlineRenameField {
-                horizontal-stretch: 1;
-                text <=> root.draft-name;
-                accepted(val) => {
-                    root.editing-name = false;
-                    root.rename-subject(root.item.id, val);
-                    root.restore-focus();
+                if root.editing-name : ActionButton {
+                    text: "Save";
+                    primary: true;
+                    compact: true;
+                    clicked => {
+                        root.editing-name = false;
+                        root.rename-subject(root.item.id, root.draft-name);
+                        root.restore-focus();
+                    }
                 }
-                canceled() => {
-                    root.editing-name = false;
-                    root.draft-name = root.item.name;
-                    root.cancel-inline-rename();
-                    root.restore-focus();
-                }
-            }
 
-            if root.editing-name : ActionButton {
-                text: "Save";
-                primary: true;
-                compact: true;
-                clicked => {
-                    root.editing-name = false;
-                    root.rename-subject(root.item.id, root.draft-name);
-                    root.restore-focus();
+                if root.editing-name : ActionButton {
+                    text: "Cancel";
+                    compact: true;
+                    clicked => {
+                        root.editing-name = false;
+                        root.draft-name = root.item.name;
+                        root.cancel-inline-rename();
+                        root.restore-focus();
+                    }
                 }
-            }
 
-            if root.editing-name : ActionButton {
-                text: "Cancel";
-                compact: true;
-                clicked => {
-                    root.editing-name = false;
-                    root.draft-name = root.item.name;
-                    root.cancel-inline-rename();
-                    root.restore-focus();
-                }
-            }
-
-            if !root.editing-name : Rectangle {
-                width: 24px;
-                height: 24px;
-                border-radius: 4px;
-                opacity: card-ta.has-hover || menu-ta.has-hover || root.item.is-focused || menu-fs.has-focus ? 1.0 : 0.0;
-                background: menu-ta.has-hover ? #363636 : transparent;
-                border-width: menu-fs.has-focus ? 1px : 0px;
-                border-color: #85C1E9;
-                animate opacity { duration: 120ms; }
-                accessible-role: button;
-                accessible-label: "More options for " + root.item.name;
-                accessible-action-default => { ctx-menu.show(); }
-                menu-fs := FocusScope {
-                    width: 100%;
-                    height: 100%;
-                    key-pressed(ev) => {
-                        if (ev.text == Key.Return || ev.text == " ") {
-                            ctx-menu.show();
-                            return accept;
+                if !root.editing-name : Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: Theme.radius-control;
+                    opacity: card-ta.has-hover || menu-ta.has-hover || root.item.is-focused || menu-fs.has-focus ? 1.0 : 0.0;
+                    background: menu-ta.has-hover ? Theme.bg-elevated : transparent;
+                    border-width: menu-fs.has-focus ? 1px : 0px;
+                    border-color: Theme.focus-ring;
+                    animate opacity { duration: 120ms; }
+                    accessible-role: button;
+                    accessible-label: "More options for " + root.item.name;
+                    accessible-action-default => { ctx-menu.show(); }
+                    menu-fs := FocusScope {
+                        width: 100%;
+                        height: 100%;
+                        key-pressed(ev) => {
+                            if (ev.text == Key.Return || ev.text == " ") {
+                                ctx-menu.show();
+                                return accept;
+                            }
+                            return reject;
                         }
-                        return reject;
+                    }
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("icons/more-vertical.svg");
+                        colorize: Theme.text-secondary;
+                        image-fit: contain;
+                    }
+                    menu-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ctx-menu.show(); }
                     }
                 }
-                Image {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 14px;
-                    height: 14px;
-                    source: @image-url("icons/more-vertical.svg");
-                    colorize: #CCCCCC;
-                    image-fit: contain;
-                }
-                menu-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { ctx-menu.show(); }
-                }
             }
-        }
 
-        // Counts metadata row
-        HorizontalLayout {
-            spacing: 8px;
+            // Quiet muted count underneath
             Text {
-                text: root.item.photo-count + (root.item.photo-count == 1 ? " photo · " : " photos · ") +
-                      root.item.pose-count + " " + (root.item.category == "portrait" ?
+                text: root.item.photo-count + (root.item.photo-count == 1 ? " photo" : " photos") +
+                      " · " + root.item.pose-count + " " + (root.item.category == "portrait" ?
                           (root.item.pose-count == 1 ? "pose" : "poses") :
                           (root.item.pose-count == 1 ? "angle" : "angles"));
-                color: #A0A0A0;
-                font-size: 12px;
-                horizontal-stretch: 1;
-            }
-            if root.item.rejected-count > 0 : Text {
-                text: root.item.rejected-count + " rej";
-                color: #F1948A;
-                font-size: 11px;
+                color: Theme.text-secondary;
+                font-size: Theme.text-sm;
+                overflow: elide;
             }
         }
     }
@@ -512,10 +496,10 @@ component SubjectTile inherits Rectangle {
         width: 170px;
 
         Rectangle {
-            background: #222222;
-            border-radius: 6px;
+            background: Theme.bg-panel;
+            border-radius: Theme.radius-panel;
             border-width: 1px;
-            border-color: #484848;
+            border-color: Theme.border;
 
             VerticalLayout {
                 padding: 6px;
@@ -561,14 +545,10 @@ component PhotoPoseCard inherits Rectangle {
     property <bool> show-actions: ta.has-hover || rej-ta.has-hover || root.photo.is-selected || root.photo.is-focused || card-fs.has-focus;
 
     width: 244px;
-    height: 252px;
-    border-radius: 8px;
-    background: root.photo.is-selected ? #2A251B :
-                ta.has-hover ? #242424 : #1A1A1A;
-    border-width: root.photo.is-focused || root.photo.is-selected || card-fs.has-focus ? 2px : 1px;
-    border-color: root.photo.is-focused || card-fs.has-focus ? #85C1E9 :
-                  root.photo.is-selected ? #3498DB :
-                  root.photo.is-rejected ? #C0392B : #303030;
+    height: 214px;
+    border-radius: Theme.radius-thumb;
+    background: transparent;
+    border-width: 0px;
 
     accessible-role: button;
     accessible-label: root.photo.filename +
@@ -647,13 +627,13 @@ component PhotoPoseCard inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 8px;
+        padding: 0px;
         spacing: 6px;
 
         Rectangle {
-            height: 146px;
-            border-radius: 5px;
-            background: #111111;
+            height: 158px;
+            border-radius: Theme.radius-thumb;
+            background: Theme.bg-inset;
             clip: true;
 
             if root.photo.has-thumb : Image {
@@ -661,135 +641,124 @@ component PhotoPoseCard inherits Rectangle {
                 height: 100%;
                 source: root.photo.thumb;
                 image-fit: contain;
-                opacity: root.photo.is-rejected ? 0.45 : 1.0;
+                opacity: root.photo.is-rejected ? 0.35 : 1.0;
+                animate opacity { duration: 140ms; }
             }
             if !root.photo.has-thumb : Text {
                 text: root.photo.filename;
-                color: #9A9A9A;
-                font-size: 11px;
+                color: Theme.text-secondary;
+                font-size: Theme.text-sm;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
 
-            // Rejected badge (top-right)
-            if root.photo.is-rejected : Rectangle {
-                x: parent.width - self.width - 6px;
-                y: 6px;
-                width: 82px;
+            // Subtle selection / focus hairline ring
+            if root.photo.is-selected || root.photo.is-focused || card-fs.has-focus : Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Theme.radius-thumb;
+                border-width: 2px;
+                border-color: root.photo.is-selected ? Theme.accent-pick : Theme.focus-ring;
+                background: transparent;
+            }
+
+            // Subtle gold bottom edge highlight ONLY on winning shot
+            if root.photo.is-winner && !root.photo.is-rejected : Rectangle {
+                x: 0px;
+                y: parent.height - 2px;
+                width: parent.width;
+                height: 2px;
+                background: Theme.accent-pick;
+            }
+
+            // Clean hover-only quality pills (Sharp, Blink, Exposure + clipping dots)
+            if root.show-actions : Rectangle {
+                x: 6px;
+                y: parent.height - 26px;
+                width: hover-badges.preferred-width + 8px;
                 height: 20px;
-                border-radius: 4px;
-                background: #C0392BEE;
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            width: 9px;
-                            height: 9px;
-                            source: @image-url("icons/close.svg");
-                            colorize: #FFFFFF;
-                            image-fit: contain;
-                        }
-                    }
-                    Text {
-                        text: "REJECTED";
-                        color: #FFFFFF;
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
+                border-radius: Theme.radius-control;
+                background: #181818D8;
+
+                hover-badges := HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.photo.sharpness-text == "Very Sharp" || root.photo.sharpness-text == "Sharp" : Text {
+                        text: "Sharp";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-xs;
+                        font-weight: 500;
                         vertical-alignment: center;
                     }
-                }
-            }
-
-            // Blink alert pill (bottom-left)
-            if root.photo.eyes-closed : Rectangle {
-                x: 6px;
-                y: parent.height - 24px;
-                width: 68px;
-                height: 18px;
-                border-radius: 3px;
-                background: #E67E22EE;
-                Text {
-                    text: "BLINK!";
-                    color: #121212;
-                    font-size: 10px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            // Numeric score pill (bottom-right)
-            Rectangle {
-                x: parent.width - self.width - 6px;
-                y: parent.height - 24px;
-                width: sc-t.preferred-width + 12px;
-                height: 19px;
-                border-radius: 3px;
-                background: #121212E0;
-                border-width: 1px;
-                border-color: #464646;
-                sc-t := Text {
-                    text: root.photo.final-score-text;
-                    color: #EAEAEA;
-                    font-size: 11px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                    if root.photo.eyes-closed : Text {
+                        text: "Blink";
+                        color: Theme.badge-highlight;
+                        font-size: Theme.text-xs;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.photo.exposure-text != "--" : HorizontalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "Exposure";
+                            color: Theme.text-secondary;
+                            font-size: Theme.text-xs;
+                            vertical-alignment: center;
+                        }
+                        if root.photo.highlight-clip-ratio > 0.02 : VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.badge-highlight;
+                            }
+                        }
+                        if root.photo.shadow-clip-ratio > 0.02 : VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.badge-shadow;
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Filename & star rating row (AI vs Manual distinction)
+        // Quiet metadata row: filename + 1–5 star rating (gold for winner/manual)
         HorizontalLayout {
-            spacing: 4px;
+            padding-left: 2px;
+            padding-right: 2px;
+            spacing: 6px;
+            height: 20px;
+
             Text {
                 text: root.photo.filename;
-                color: #ECECEC;
-                font-size: 12px;
-                font-weight: 600;
+                color: root.photo.is-rejected ? Theme.text-muted : Theme.text-primary;
+                font-size: Theme.text-sm;
+                font-weight: root.photo.is-winner && !root.photo.is-rejected ? 600 : 400;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            if root.photo.rating > 0 && !root.photo.is-manual-rating : Rectangle {
-                width: ai-lbl.preferred-width + 6px;
-                height: 14px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 3px;
-                background: #282828;
-                border-width: 1px;
-                border-color: #3E3E3E;
-                ai-lbl := Text {
-                    text: "AI";
-                    color: #9E9E9E;
-                    font-size: 8px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
             Text {
-                text: root.photo.rating <= 0 ? "—" :
+                text: root.photo.is-winner && !root.photo.is-rejected && root.photo.rating <= 0 ? "★" :
+                      root.photo.rating <= 0 ? "" :
                       root.photo.rating >= 5 ? "★★★★★" :
-                      root.photo.rating == 4 ? "★★★★☆" :
-                      root.photo.rating == 3 ? "★★★☆☆" :
-                      root.photo.rating == 2 ? "★★☆☆☆" : "★☆☆☆☆";
-                color: root.photo.rating <= 0 ? #7A7A7A :
-                       root.photo.is-manual-rating ? #F5B041 : #A4A4A4;
-                font-size: 11px;
+                      root.photo.rating == 4 ? "★★★★" :
+                      root.photo.rating == 3 ? "★★★" :
+                      root.photo.rating == 2 ? "★★" : "★";
+                color: root.photo.is-rejected ? Theme.text-muted :
+                       (root.photo.is-winner || root.photo.is-manual-rating) ? Theme.accent-pick : Theme.text-secondary;
+                font-size: Theme.text-xs;
                 vertical-alignment: center;
             }
-        }
-
-        // Compact technical quality metrics (Sharpness, Eyes, Exposure, Clipping)
-        Text {
-            text: "Sharp " + root.photo.sharpness-text + " · Eyes " + root.photo.eyes-text + " · Expo " + root.photo.exposure-text + " · HL " + Math.round(root.photo.highlight-clip-ratio * 100) + "% · SH " + Math.round(root.photo.shadow-clip-ratio * 100) + "%";
-            color: #A0A0A0;
-            font-size: 10px;
-            overflow: elide;
         }
 
         // Hover / selection quick card action (hidden at rest to reduce chrome)
@@ -800,15 +769,27 @@ component PhotoPoseCard inherits Rectangle {
             opacity: root.show-actions ? 1.0 : 0.0;
             animate opacity { duration: 120ms; }
 
+            if root.photo.is-rejected : Text {
+                text: "Rejected";
+                color: Theme.accent-reject;
+                font-size: Theme.text-xs;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
             Rectangle {
                 height: 22px;
-                width: 78px;
-                border-radius: 4px;
-                background: rej-ta.has-hover ? #922B21 : (root.photo.is-rejected ? #641E16 : #242424);
+                width: 72px;
+                border-radius: Theme.radius-control;
+                background: rej-ta.has-hover ? Theme.accent-reject : Theme.bg-panel;
+                border-width: 1px;
+                border-color: rej-ta.has-hover ? Theme.accent-reject : Theme.border;
                 Text {
-                    text: root.photo.is-rejected ? "Restore (X)" : "Reject (X)";
-                    color: root.photo.is-rejected ? #FADBD8 : #E0E0E0;
-                    font-size: 10px;
+                    text: root.photo.is-rejected ? "Restore" : "Reject";
+                    color: rej-ta.has-hover ? Theme.text-primary :
+                           (root.photo.is-rejected ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.text-xs;
+                    font-weight: 500;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -848,16 +829,13 @@ component CategoryDropRow inherits Rectangle {
         root.hover-drop-target(self.is-drop-target, root.cat.key);
     }
 
-    height: (root.is-dragging-any && root.active-drag-kind == "photo") ? 54px : 42px;
-    border-radius: 6px;
-    background: root.is-drop-target ? #3A2E14 :
-                root.is-selected ? #2A2418 :
-                cat-ta.has-hover ? #232323 : transparent;
-    border-width: root.is-drop-target || cat-fs.has-focus ? 2px :
-                  (root.is-selected || root.is-dragging-any) ? 1px : 0px;
-    border-color: root.is-drop-target ? #F5B041 :
-                  cat-fs.has-focus ? #85C1E9 :
-                  root.is-selected ? #D4922A : #5A4B2C;
+    height: (root.is-dragging-any && root.active-drag-kind == "photo") ? 52px : 38px;
+    border-radius: Theme.radius-control;
+    background: root.is-drop-target ? Theme.accent-pick-tint :
+                root.is-selected ? Theme.bg-elevated :
+                cat-ta.has-hover ? #252525 : transparent;
+    border-width: root.is-drop-target || cat-fs.has-focus ? 1px : 0px;
+    border-color: root.is-drop-target ? Theme.accent-pick : Theme.focus-ring;
 
     animate height { duration: 100ms; }
 
@@ -887,16 +865,16 @@ component CategoryDropRow inherits Rectangle {
         spacing: 8px;
         Text {
             text: root.cat.label;
-            color: (root.is-selected || root.is-drop-target) ? #F5B041 : #E4E4E4;
-            font-size: 13px;
-            font-weight: 600;
+            color: (root.is-selected || root.is-drop-target) ? Theme.accent-pick : Theme.text-primary;
+            font-size: Theme.text-md;
+            font-weight: root.is-selected ? 600 : 400;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
         Text {
-            text: root.cat.photo-count + " (" + root.cat.subject-count + ")";
-            color: #A0A0A0;
-            font-size: 11px;
+            text: root.cat.photo-count;
+            color: Theme.text-secondary;
+            font-size: Theme.text-sm;
             vertical-alignment: center;
         }
     }
@@ -907,7 +885,7 @@ component CategoryDropRow inherits Rectangle {
         width: parent.width - 20px;
         height: 14px;
         text: "Hold to pick subject · Drop for Uncategorized";
-        color: #F5B041;
+        color: Theme.accent-pick;
         font-size: 9px;
         overflow: elide;
         opacity: root.show-photo-cue ? 1.0 : 0.0;
@@ -994,19 +972,20 @@ component PoseDropCard inherits Rectangle {
         root.hover-drop-target(self.is-drop-target, root.pose.id, root.pose.name);
     }
 
-    border-radius: 8px;
-    background: root.is-drop-target ? #231F16 : #181818;
-    border-width: root.is-drop-target ? 2px : 1px;
-    border-color: root.is-drop-target ? #F5B041 :
-                  root.can-accept-drop ? #6E5930 : #2B2B2B;
+    border-radius: 0px;
+    background: root.is-drop-target ? Theme.accent-pick-tint : Theme.bg-canvas;
+    border-width: 0px;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+        padding-top: 8px;
+        padding-bottom: 18px;
+        padding-left: 0px;
+        padding-right: 0px;
+        spacing: 12px;
         alignment: start;
 
         HorizontalLayout {
-            height: 26px;
+            height: 24px;
             spacing: 10px;
 
             if !root.editing-name : Rectangle {
@@ -1015,9 +994,9 @@ component PoseDropCard inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     text: root.pose.name;
-                    color: #F2F2F2;
-                    font-size: 14px;
-                    font-weight: 700;
+                    color: Theme.text-primary;
+                    font-size: Theme.text-md;
+                    font-weight: 600;
                     vertical-alignment: center;
                 }
                 TouchArea {
@@ -1074,9 +1053,9 @@ component PoseDropCard inherits Rectangle {
 
             Text {
                 text: "Drop to move into this " + root.group-noun;
-                color: #F5B041;
-                font-size: 12px;
-                font-weight: 700;
+                color: Theme.accent-pick;
+                font-size: Theme.text-sm;
+                font-weight: 500;
                 vertical-alignment: center;
                 opacity: root.is-drop-target ? 1.0 : 0.0;
                 animate opacity { duration: 100ms; }
@@ -1084,9 +1063,9 @@ component PoseDropCard inherits Rectangle {
         }
 
         ScrollView {
-            height: 266px;
+            height: 228px;
             HorizontalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 alignment: start;
                 for ph in root.pose.photos : PhotoPoseCard {
                     photo: ph;
@@ -1101,18 +1080,24 @@ component PoseDropCard inherits Rectangle {
                 }
             }
         }
+
+        // Thin hairline divider between pose strips
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
     }
 
     pose-menu := PopupWindow {
-        x: 12px;
-        y: 38px;
+        x: 0px;
+        y: 34px;
         width: 148px;
 
         Rectangle {
-            background: #222222;
-            border-radius: 6px;
+            background: Theme.bg-panel;
+            border-radius: Theme.radius-panel;
             border-width: 1px;
-            border-color: #484848;
+            border-color: Theme.border;
 
             VerticalLayout {
                 padding: 6px;
@@ -1187,7 +1172,7 @@ component NewPoseDropZone inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: "Release to split into a new " + root.group-noun;
-        color: #F5B041;
+        color: Theme.accent-pick;
         font-size: 13px;
         font-weight: 700;
         horizontal-alignment: center;
@@ -1204,16 +1189,14 @@ component PhotoshootCard inherits Rectangle {
     callback start-culling(int);
     callback request-delete(int, string);
 
-    height: 118px;
-    border-radius: 8px;
-    background: card-ta.has-hover ? #232323 : #1E1E1E;
-    border-width: 1px;
-    border-color: root.shoot.needs-sync ? #D4922A :
-                  card-ta.has-hover ? #4A4A4A : #2D2D2D;
+    height: 112px;
+    border-radius: Theme.radius-thumb;
+    background: transparent;
+    border-width: 0px;
 
     card-ta := TouchArea {
         mouse-cursor: pointer;
-        double-clicked => {
+        clicked => {
             if (root.shoot.photo-count > 0) {
                 root.open-explorer(root.shoot.id);
             }
@@ -1225,148 +1208,132 @@ component PhotoshootCard inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
-        padding: 12px;
-        spacing: 16px;
+    VerticalLayout {
+        spacing: 0px;
 
-        // Cover thumbnail
-        Rectangle {
-            width: 136px;
-            height: 94px;
-            border-radius: 6px;
-            background: #121212;
-            clip: true;
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-top: 8px;
+            padding-bottom: 10px;
+            padding-left: 0px;
+            padding-right: 0px;
+            spacing: 18px;
 
-            if root.shoot.has-cover : Image {
-                width: 100%;
-                height: 100%;
-                source: root.shoot.cover-image;
-                image-fit: cover;
-            }
-            if !root.shoot.has-cover : Text {
-                text: "RAW";
-                color: #909090;
-                font-size: 14px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
+            // Borderless 4px-rounded cover thumbnail on #181818
+            Rectangle {
+                width: 142px;
+                height: 92px;
+                border-radius: Theme.radius-thumb;
+                background: Theme.bg-panel;
+                clip: true;
 
-        // Metadata
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 6px;
-
-            HorizontalLayout {
-                spacing: 10px;
-                Text {
-                    text: root.shoot.name;
-                    color: #F4F4F4;
-                    font-size: 16px;
-                    font-weight: 700;
+                if root.shoot.has-cover : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.shoot.cover-image;
+                    image-fit: cover;
                 }
-                Rectangle {
-                    width: st-txt.preferred-width + 14px;
-                    height: 20px;
-                    border-radius: 4px;
-                    background: root.shoot.status-kind == "ready" ? #1B4332 :
-                                root.shoot.status-kind == "error" ? #5C1A1B : #2C2C2C;
-                    st-txt := Text {
-                        text: root.shoot.status-text;
-                        color: root.shoot.status-kind == "ready" ? #82E0AA :
-                               root.shoot.status-kind == "error" ? #F1948A : #D0D0D0;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-                if root.shoot.needs-sync : Text {
-                    text: "● Unsaved export changes";
-                    color: #F5B041;
-                    font-size: 11px;
+                if !root.shoot.has-cover : Text {
+                    text: "RAW";
+                    color: Theme.text-secondary;
+                    font-size: Theme.text-base;
+                    font-weight: 500;
+                    horizontal-alignment: center;
                     vertical-alignment: center;
                 }
             }
 
-            Text {
-                text: root.shoot.date-text + " · " + root.shoot.photo-count + (root.shoot.photo-count == 1 ? " photo (" : " photos (") + root.shoot.rejected-count + " rejected)";
-                color: #A4A4A4;
-                font-size: 12px;
+            // Title and quiet muted count only
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+
+                Text {
+                    text: root.shoot.name;
+                    color: Theme.text-primary;
+                    font-size: Theme.text-lg;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.shoot.photo-count + (root.shoot.photo-count == 1 ? " photo" : " photos") +
+                          (root.shoot.needs-sync ? " · Export pending" : "");
+                    color: Theme.text-secondary;
+                    font-size: Theme.text-base;
+                }
             }
-            Text {
-                text: "Export: " + root.shoot.out-dir;
-                color: #909090;
-                font-size: 11px;
-                overflow: elide;
+
+            // Quiet hover/contextual actions
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: root.shoot.photo-count > 0 ? "Open" : "Start Culling";
+                            primary: root.shoot.photo-count == 0;
+                            enabled: root.shoot.photo-count > 0 || root.models-ready;
+                            clicked => {
+                                if (root.shoot.photo-count > 0) {
+                                    root.open-explorer(root.shoot.id);
+                                } else {
+                                    root.start-culling(root.shoot.id);
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: Theme.radius-control;
+                            background: menu-btn-ta.has-hover ? Theme.bg-elevated : transparent;
+                            border-width: menu-btn-fs.has-focus ? 1px : 0px;
+                            border-color: Theme.focus-ring;
+                            accessible-role: button;
+                            accessible-label: "More options for " + root.shoot.name;
+                            accessible-action-default => { shoot-menu.show(); }
+                            menu-btn-fs := FocusScope {
+                                width: 100%;
+                                height: 100%;
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Return || ev.text == " ") {
+                                        shoot-menu.show();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 15px;
+                                height: 15px;
+                                source: @image-url("icons/more-horizontal.svg");
+                                colorize: Theme.text-secondary;
+                                image-fit: contain;
+                            }
+                            menu-btn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { shoot-menu.show(); }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Primary action + overflow menu button
-        VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: center;
-
-                VerticalLayout {
-                    alignment: center;
-                    ActionButton {
-                        text: root.shoot.photo-count > 0 ? "Open" : "Start Culling";
-                        primary: true;
-                        enabled: root.shoot.photo-count > 0 || root.models-ready;
-                        clicked => {
-                            if (root.shoot.photo-count > 0) {
-                                root.open-explorer(root.shoot.id);
-                            } else {
-                                root.start-culling(root.shoot.id);
-                            }
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        border-radius: 6px;
-                        background: menu-btn-ta.has-hover ? #333333 : #252525;
-                        border-width: menu-btn-fs.has-focus ? 2px : 1px;
-                        border-color: menu-btn-fs.has-focus ? #85C1E9 :
-                                      menu-btn-ta.has-hover ? #555555 : #363636;
-                        accessible-role: button;
-                        accessible-label: "More options for " + root.shoot.name;
-                        accessible-action-default => { shoot-menu.show(); }
-                        menu-btn-fs := FocusScope {
-                            width: 100%;
-                            height: 100%;
-                            key-pressed(ev) => {
-                                if (ev.text == Key.Return || ev.text == " ") {
-                                    shoot-menu.show();
-                                    return accept;
-                                }
-                                return reject;
-                            }
-                        }
-                        Image {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: 16px;
-                            height: 16px;
-                            source: @image-url("icons/more-horizontal.svg");
-                            colorize: #EDEDED;
-                            image-fit: contain;
-                        }
-                        menu-btn-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { shoot-menu.show(); }
-                        }
-                    }
-                }
-            }
+        // Thin hairline divider
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
         }
     }
 
@@ -1376,10 +1343,10 @@ component PhotoshootCard inherits Rectangle {
         width: 168px;
 
         Rectangle {
-            background: #222222;
-            border-radius: 6px;
+            background: Theme.bg-panel;
+            border-radius: Theme.radius-panel;
             border-width: 1px;
-            border-color: #484848;
+            border-color: Theme.border;
 
             VerticalLayout {
                 padding: 6px;
@@ -1405,21 +1372,21 @@ component PhotoshootCard inherits Rectangle {
 component LoupeChip inherits Rectangle {
     in property <string> text;
     in property <bool> active: false;
-    in property <color> active-color: #D4922A;
+    in property <color> active-color: Theme.accent-pick;
     callback clicked();
 
     height: 24px;
     min-width: chip-txt.preferred-width + 14px;
-    border-radius: 5px;
+    border-radius: Theme.radius-control;
     border-width: 1px;
-    border-color: root.active ? root.active-color : (chip-ta.has-hover ? #555555 : #363636);
-    background: root.active ? root.active-color : (chip-ta.has-hover ? #2C2C2C : #1C1C1C);
+    border-color: root.active ? root.active-color : (chip-ta.has-hover ? Theme.border-strong : Theme.border);
+    background: root.active ? root.active-color : (chip-ta.has-hover ? Theme.bg-elevated : Theme.bg-panel);
 
     chip-txt := Text {
         text: root.text;
-        font-size: 11px;
-        font-weight: root.active ? 700 : 500;
-        color: root.active ? #121212 : #DCDCDC;
+        font-size: Theme.text-sm;
+        font-weight: root.active ? 600 : 400;
+        color: root.active ? Theme.text-on-accent : Theme.text-primary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -1476,10 +1443,9 @@ component ZoomableImagePane inherits Rectangle {
         root.pan-y = 0px;
     }
 
-    border-radius: 8px;
-    background: #161616;
-    border-width: 1px;
-    border-color: #333333;
+    border-radius: 0px;
+    background: Theme.bg-canvas;
+    border-width: 0px;
 
     VerticalLayout {
         padding: 12px;
@@ -1488,8 +1454,8 @@ component ZoomableImagePane inherits Rectangle {
         viewport := Rectangle {
             vertical-stretch: 1;
             clip: true;
-            background: #101010;
-            border-radius: 6px;
+            background: Theme.bg-canvas;
+            border-radius: Theme.radius-thumb;
 
             if root.has-image && !root.use-gpu-split : Image {
                 width: viewport.width * root.zoom;
@@ -1676,7 +1642,7 @@ component ZoomableImagePane inherits Rectangle {
                     }
                     if root.zoom > 1.02 : Text {
                         text: "Reset";
-                        color: #F5B041;
+                        color: Theme.accent-pick;
                         font-size: 11px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -1700,12 +1666,13 @@ component ZoomableImagePane inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "AutoSort — Local Photo Culling Studio";
+    title: "AutoSort";
+    default-font-family: Theme.font-sans;
     min-width: 1180px;
     min-height: 760px;
     preferred-width: 1380px;
     preferred-height: 860px;
-    background: #121212;
+    background: Theme.bg-canvas;
 
     // -------------------------------------------------------------------------
     // Top-Level View & Model Status Properties
@@ -1717,12 +1684,14 @@ export component MainWindow inherits Window {
     in-out property <bool> status-toast-is-error: false;
     in-out property <bool> can-undo: false;
 
-    // Background AI Model Manager Status Bar
+    // Background Smart Sorting Model Status Bar
     in-out property <bool> models-ready: false;
     in-out property <bool> models-failed: false;
     in-out property <bool> models-downloading: false;
     in-out property <float> models-progress: 0.0;
-    in-out property <string> models-status-text: "Verifying local AI models...";
+    in-out property <string> models-status-text: "Preparing smart sorting…";
+    in-out property <string> models-details-text: "";
+    in-out property <bool> models-show-details: false;
     in-out property <string> models-speed-eta-text: "";
 
     // Photoshoots Dashboard & "+ New Photoshoot" Modal
@@ -1818,6 +1787,7 @@ export component MainWindow inherits Window {
     in-out property <string> loupe-guide-mode: "off"; // "off" | "thirds" | "golden" | "cross" | "diag"
     in-out property <float> loupe-split-ratio: 0.5;
     in-out property <bool> loupe-show-rail: false;
+    in-out property <bool> loupe-show-tools: false;
     in-out property <string> loupe-histogram-mode: "luma"; // "luma" | "rgb"
     in-out property <string> loupe-waveform-mode: "luma"; // "luma" | "parade"
 
@@ -2141,44 +2111,30 @@ export component MainWindow inherits Window {
             height: 100%;
 
             // =================================================================
-            // 1. Top Header Bar (Clean, Vertically Centered)
+            // 1. Top Header Bar (Dark Studio Neutral, thin hairline)
             // =================================================================
             Rectangle {
-                height: 52px;
-                background: #1A1A1A;
-                border-width: 1px;
-                border-color: #282828;
+                height: 48px;
+                background: Theme.bg-panel;
 
                 HorizontalLayout {
-                    padding-left: 18px;
-                    padding-right: 18px;
+                    padding-left: 20px;
+                    padding-right: 20px;
                     spacing: 12px;
 
                     Text {
                         text: "AutoSort";
-                        color: #F5B041;
-                        font-size: 15px;
-                        font-weight: 800;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
                         vertical-alignment: center;
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: tier-lbl.preferred-width + 14px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: #262626;
-                            border-width: 1px;
-                            border-color: #3A3A3A;
-                            tier-lbl := Text {
-                                text: root.license-tier-label;
-                                color: #C4C4C4;
-                                font-size: 11px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
+                    Text {
+                        text: root.license-tier-label;
+                        color: Theme.text-secondary;
+                        font-size: Theme.text-sm;
+                        vertical-alignment: center;
                     }
 
                     Rectangle { horizontal-stretch: 1; }
@@ -2187,9 +2143,17 @@ export component MainWindow inherits Window {
                         alignment: center;
                         ActionButton {
                             text: "About";
+                            compact: true;
                             clicked => { root.show-about-modal = true; }
                         }
                     }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
                 }
             }
 
@@ -2198,39 +2162,33 @@ export component MainWindow inherits Window {
             // =================================================================
             if root.active-screen == "dashboard" : VerticalLayout {
                 vertical-stretch: 1;
-                padding: 24px;
-                spacing: 18px;
+                padding: 28px;
+                spacing: 20px;
 
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 16px;
                     VerticalLayout {
                         spacing: 4px;
                         horizontal-stretch: 1;
                         Text {
                             text: "Photoshoots";
-                            color: #F4F4F4;
-                            font-size: 22px;
-                            font-weight: 700;
+                            color: Theme.text-primary;
+                            font-size: Theme.text-xl;
+                            font-weight: 600;
                         }
                         Text {
-                            text: "Local, non-destructive RAW photo culling with Lightroom & Capture One XMP sidecars";
-                            color: #9A9A9A;
-                            font-size: 12px;
+                            text: "Non-destructive RAW culling with Lightroom & Capture One sidecars";
+                            color: Theme.text-secondary;
+                            font-size: Theme.text-base;
                         }
                     }
 
                     VerticalLayout {
                         alignment: center;
-                        spacing: 2px;
                         CheckBox {
-                            text: "Copy RAW files on export";
+                            text: "Copy files on export";
                             checked: root.export-copy-files;
                             toggled => { root.toggle-export-copy(self.checked); }
-                        }
-                        Text {
-                            text: "Off uses space-saving links (hardlink/symlink)";
-                            color: #8E8E8E;
-                            font-size: 10px;
                         }
                     }
 
@@ -2244,72 +2202,92 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Conditional AI Model Status Banner (only visible when !models-ready)
+                // Conditional Smart Sorting Status Banner (only visible when !models-ready)
                 if !root.models-ready : Rectangle {
-                    height: 44px;
-                    border-radius: 8px;
-                    background: root.models-failed ? #2C1616 : #1F1C14;
+                    border-radius: Theme.radius-panel;
+                    background: Theme.bg-panel;
                     border-width: 1px;
-                    border-color: root.models-failed ? #922B21 : #7A6338;
+                    border-color: root.models-failed ? Theme.accent-reject : Theme.border;
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         padding-left: 14px;
                         padding-right: 12px;
-                        spacing: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 6px;
 
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: root.models-failed ? #E74C3C : #F5B041;
-                            }
-                        }
+                        HorizontalLayout {
+                            spacing: 12px;
 
-                        Text {
-                            text: root.models-status-text +
-                                  (root.models-failed ? " — Culling is paused until models finish." :
-                                   " — Start Culling unlocks once ready.");
-                            color: root.models-failed ? #F5B7B1 : #F0DFB8;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
-
-                        if root.models-downloading || (!root.models-failed && root.models-progress > 0.0) : VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 150px;
-                                height: 7px;
-                                border-radius: 4px;
-                                background: #2D2A24;
-                                clip: true;
+                            VerticalLayout {
+                                alignment: center;
                                 Rectangle {
-                                    x: 0px;
-                                    width: parent.width * clamp(root.models-progress, 0.0, 1.0);
-                                    height: 100%;
-                                    background: #F5B041;
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 4px;
+                                    background: root.models-failed ? Theme.accent-reject : Theme.accent-pick;
+                                }
+                            }
+
+                            Text {
+                                text: root.models-failed ?
+                                      "Preparing smart sorting paused — retry to continue." :
+                                      "Preparing smart sorting…";
+                                color: root.models-failed ? Theme.text-primary : Theme.text-primary;
+                                font-size: Theme.text-base;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            if root.models-downloading || (!root.models-failed && root.models-progress > 0.0) : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 140px;
+                                    height: 4px;
+                                    border-radius: 2px;
+                                    background: Theme.bg-elevated;
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * clamp(root.models-progress, 0.0, 1.0);
+                                        height: 100%;
+                                        background: Theme.accent-pick;
+                                    }
+                                }
+                            }
+
+                            if root.models-details-text != "" : VerticalLayout {
+                                alignment: center;
+                                Text {
+                                    text: root.models-show-details ? "Hide details" : "Details";
+                                    color: details-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: Theme.text-sm;
+                                    vertical-alignment: center;
+                                    details-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.models-show-details = !root.models-show-details; }
+                                    }
+                                }
+                            }
+
+                            if root.models-failed : VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: "Retry";
+                                    warning: true;
+                                    compact: true;
+                                    clicked => { root.retry-model-download(); }
                                 }
                             }
                         }
 
-                        if root.models-speed-eta-text != "" : Text {
-                            text: root.models-speed-eta-text;
-                            color: #C4B490;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-
-                        if root.models-failed : VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                text: "Retry";
-                                warning: true;
-                                compact: true;
-                                clicked => { root.retry-model-download(); }
-                            }
+                        if root.models-show-details : Text {
+                            text: root.models-details-text +
+                                  (root.models-speed-eta-text != "" ? (" · " + root.models-speed-eta-text) : "");
+                            color: Theme.text-secondary;
+                            font-size: Theme.text-sm;
+                            overflow: elide;
                         }
                     }
                 }
@@ -2393,7 +2371,7 @@ export component MainWindow inherits Window {
                                 }
                                 Text {
                                     text: root.pipeline-phase-title;
-                                    color: #F5B041;
+                                    color: Theme.accent-pick;
                                     font-size: 14px;
                                     font-weight: 600;
                                 }
@@ -2447,13 +2425,13 @@ export component MainWindow inherits Window {
                         Rectangle {
                             height: 14px;
                             border-radius: 7px;
-                            background: #121212;
+                            background: Theme.bg-inset;
                             clip: true;
                             Rectangle {
                                 x: 0px;
                                 width: parent.width * clamp(root.pipeline-progress, 0.0, 1.0);
                                 height: 100%;
-                                background: #F5B041;
+                                background: Theme.accent-pick;
                                 animate width { duration: 180ms; }
                             }
                         }
@@ -2485,10 +2463,8 @@ export component MainWindow inherits Window {
 
                 // Explorer Top Toolbar
                 Rectangle {
-                    height: 48px;
-                    background: #181818;
-                    border-width: 1px;
-                    border-color: #282828;
+                    height: 44px;
+                    background: Theme.bg-panel;
 
                     HorizontalLayout {
                         padding-left: 14px;
@@ -2499,6 +2475,7 @@ export component MainWindow inherits Window {
                             text: "Photoshoots";
                             icon: @image-url("icons/arrow-left.svg");
                             has-icon: true;
+                            compact: true;
                             clicked => {
                                 root.back-to-dashboard();
                                 root.restore-focus();
@@ -2509,6 +2486,7 @@ export component MainWindow inherits Window {
                             text: "Subjects";
                             icon: @image-url("icons/arrow-left.svg");
                             has-icon: true;
+                            compact: true;
                             clicked => {
                                 root.back-to-subjects();
                                 root.restore-focus();
@@ -2519,9 +2497,9 @@ export component MainWindow inherits Window {
                             text: root.explorer-subview == "poses" ?
                                   (root.current-shoot-name + "  /  " + root.current-subject-name) :
                                   root.current-shoot-name;
-                            color: #F2F2F2;
-                            font-size: 15px;
-                            font-weight: 700;
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 500;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             overflow: elide;
@@ -2542,7 +2520,7 @@ export component MainWindow inherits Window {
                         }
 
                         CheckBox {
-                            text: "Hide Rejected (H)";
+                            text: "Hide Rejected";
                             checked: root.hide-rejected;
                             toggled => {
                                 root.toggle-hide-rejected(self.checked);
@@ -2553,16 +2531,24 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             ActionButton {
-                                text: root.is-syncing-export ? "Syncing..." :
-                                      (root.current-shoot-needs-sync ? "● Sync Export" : "Sync Export");
+                                text: root.is-syncing-export ? "Syncing…" :
+                                      (root.current-shoot-needs-sync ? "Sync Export" : "Exported");
                                 primary: root.current-shoot-needs-sync && !root.is-syncing-export;
                                 enabled: !root.is-syncing-export;
+                                compact: true;
                                 clicked => {
                                     root.export-sync-out();
                                     root.restore-focus();
                                 }
                             }
                         }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
                     }
                 }
 
@@ -2572,10 +2558,15 @@ export component MainWindow inherits Window {
 
                     // Level A — Categories Sidebar + Rejected Filter
                     Rectangle {
-                        width: 224px;
-                        background: #161616;
-                        border-width: 1px;
-                        border-color: #252525;
+                        width: 216px;
+                        background: Theme.bg-panel;
+
+                        Rectangle {
+                            x: parent.width - 1px;
+                            width: 1px;
+                            height: parent.height;
+                            background: Theme.border;
+                        }
 
                         VerticalLayout {
                             padding: 12px;
@@ -2648,7 +2639,7 @@ export component MainWindow inherits Window {
                                             rej-nav-ta.has-hover ? #212121 : transparent;
                                 border-width: rej-nav-fs.has-focus ? 2px :
                                               (root.explorer-subview == "rejected" ? 1px : 0px);
-                                border-color: rej-nav-fs.has-focus ? #85C1E9 : #C0392B;
+                                border-color: rej-nav-fs.has-focus ? Theme.focus-ring : Theme.accent-reject;
 
                                 accessible-role: button;
                                 accessible-label: "Rejected photos, " + root.rejected-total-count;
@@ -2736,7 +2727,7 @@ export component MainWindow inherits Window {
                             height: 44px;
                             background: #232018;
                             border-width: 1px;
-                            border-color: #D4922A;
+                            border-color: Theme.accent-pick;
 
                             HorizontalLayout {
                                 padding-left: 14px;
@@ -2745,7 +2736,7 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: root.selected-photo-count + " selected";
-                                    color: #F5B041;
+                                    color: Theme.accent-pick;
                                     font-size: 13px;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -3168,7 +3159,7 @@ export component MainWindow inherits Window {
             border-radius: 8px;
             background: #222222EE;
             border-width: 2px;
-            border-color: root.drag-hover-kind != "" ? #F5B041 : #5DADE2;
+            border-color: root.drag-hover-kind != "" ? Theme.accent-pick : Theme.badge-shadow;
 
             ghost-layout := HorizontalLayout {
                 padding-left: 10px;
@@ -3179,10 +3170,10 @@ export component MainWindow inherits Window {
                     height: 18px;
                     y: (parent.height - self.height) / 2;
                     border-radius: 4px;
-                    background: root.drag-kind == "subject" ? #5DADE2 : #D4922A;
+                    background: root.drag-kind == "subject" ? Theme.badge-shadow : Theme.accent-pick;
                     kind-lbl := Text {
                         text: root.drag-kind == "subject" ? "SUBJECT" : "PHOTO";
-                        color: #121212;
+                        color: Theme.text-on-accent;
                         font-size: 9px;
                         font-weight: 800;
                         horizontal-alignment: center;
@@ -3303,7 +3294,7 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         Text {
                             text: root.explorer-subview == "subjects" ? "SUBJECT SHORTCUTS" : "PHOTO SHORTCUTS";
-                            color: #F5B041;
+                            color: Theme.accent-pick;
                             font-size: 10px;
                             font-weight: 700;
                             horizontal-stretch: 1;
@@ -3371,7 +3362,7 @@ export component MainWindow inherits Window {
         if root.show-new-shoot-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000AA;
+            background: Theme.bg-scrim;
             TouchArea {}
 
             Rectangle {
@@ -3460,72 +3451,94 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // AI Model Status Pill (inside Import dialog only)
+                    // Smart Sorting Status Pill (inside Import dialog only)
                     Rectangle {
-                        height: 34px;
-                        border-radius: 6px;
-                        background: #141414;
+                        border-radius: Theme.radius-control;
+                        background: Theme.bg-inset;
                         border-width: 1px;
-                        border-color: root.models-ready ? #1E5631 :
-                                      root.models-failed ? #922B21 : #3A3A3A;
+                        border-color: root.models-ready ? Theme.status-ready :
+                                      root.models-failed ? Theme.accent-reject : Theme.border;
 
-                        HorizontalLayout {
+                        VerticalLayout {
                             padding-left: 12px;
                             padding-right: 10px;
-                            spacing: 10px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 4px;
 
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: root.models-ready ? #2ECC71 :
-                                                root.models-failed ? #E74C3C : #F5B041;
-                                }
-                            }
+                            HorizontalLayout {
+                                spacing: 10px;
 
-                            Text {
-                                text: root.models-status-text;
-                                color: root.models-failed ? #F1948A : #E0E0E0;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-
-                            if root.models-downloading : VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 110px;
-                                    height: 7px;
-                                    border-radius: 4px;
-                                    background: #2A2A2A;
-                                    clip: true;
+                                VerticalLayout {
+                                    alignment: center;
                                     Rectangle {
-                                        x: 0px;
-                                        width: parent.width * clamp(root.models-progress, 0.0, 1.0);
-                                        height: 100%;
-                                        background: #F5B041;
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 4px;
+                                        background: root.models-ready ? Theme.status-ready :
+                                                    root.models-failed ? Theme.accent-reject : Theme.accent-pick;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.models-ready ? "Smart sorting ready" :
+                                          root.models-failed ? "Preparing smart sorting paused" :
+                                          "Preparing smart sorting…";
+                                    color: root.models-failed ? Theme.text-primary : Theme.text-primary;
+                                    font-size: Theme.text-base;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+
+                                if root.models-downloading : VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 100px;
+                                        height: 4px;
+                                        border-radius: 2px;
+                                        background: Theme.bg-elevated;
+                                        clip: true;
+                                        Rectangle {
+                                            x: 0px;
+                                            width: parent.width * clamp(root.models-progress, 0.0, 1.0);
+                                            height: 100%;
+                                            background: Theme.accent-pick;
+                                        }
+                                    }
+                                }
+
+                                if root.models-details-text != "" : VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: root.models-show-details ? "Hide details" : "Details";
+                                        color: modal-det-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                        font-size: Theme.text-sm;
+                                        vertical-alignment: center;
+                                        modal-det-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.models-show-details = !root.models-show-details; }
+                                        }
+                                    }
+                                }
+
+                                if root.models-failed : VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: "Retry";
+                                        warning: true;
+                                        compact: true;
+                                        clicked => { root.retry-model-download(); }
                                     }
                                 }
                             }
 
-                            if root.models-speed-eta-text != "" : Text {
-                                text: root.models-speed-eta-text;
-                                color: #A0A0A0;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-
-                            if root.models-failed : VerticalLayout {
-                                alignment: center;
-                                ActionButton {
-                                    text: "Retry";
-                                    warning: true;
-                                    compact: true;
-                                    clicked => { root.retry-model-download(); }
-                                }
+                            if root.models-show-details : Text {
+                                text: root.models-details-text +
+                                      (root.models-speed-eta-text != "" ? (" · " + root.models-speed-eta-text) : "");
+                                color: Theme.text-secondary;
+                                font-size: Theme.text-xs;
+                                overflow: elide;
                             }
                         }
                     }
@@ -3581,7 +3594,7 @@ export component MainWindow inherits Window {
                                                 width: 44px;
                                                 height: 36px;
                                                 border-radius: 4px;
-                                                background: #121212;
+                                                background: Theme.bg-inset;
                                                 clip: true;
                                                 if entry.has-thumb : Image {
                                                     width: 100%;
@@ -3709,7 +3722,7 @@ export component MainWindow inherits Window {
         if root.show-new-subject-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000AA;
+            background: Theme.bg-scrim;
             TouchArea {}
 
             Rectangle {
@@ -3771,7 +3784,7 @@ export component MainWindow inherits Window {
         if root.show-move-pose-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000AA;
+            background: Theme.bg-scrim;
             TouchArea {
                 clicked => {
                     root.show-move-pose-modal = false;
@@ -3842,7 +3855,7 @@ export component MainWindow inherits Window {
         if root.show-move-subject-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000AA;
+            background: Theme.bg-scrim;
             TouchArea {
                 clicked => {
                     root.show-move-subject-modal = false;
@@ -3941,176 +3954,176 @@ export component MainWindow inherits Window {
         }
 
         // =====================================================================
-        // Modal 6: Interactive Single Image Viewer (Zoom / Pan / Arrow Nav)
+        // Modal 6: Distraction-Free Loupe / Compare View (Dark Studio Neutral)
         // =====================================================================
         if root.show-loupe-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #0B0B0BF5;
+            background: Theme.bg-canvas;
             TouchArea {}
 
             VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                spacing: 0px;
 
-                HorizontalLayout {
-                    height: 32px;
-                    spacing: 6px;
-                    Text {
-                        text: root.loupe-primary.filename;
-                        color: #F5F5F5;
-                        font-size: 14px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                    // Base mode selector pills (mutually exclusive)
+                // Minimal top bar: filename left, Tools / Scopes / Close right
+                Rectangle {
+                    height: 44px;
+                    background: Theme.bg-panel;
+
                     HorizontalLayout {
-                        alignment: center;
-                        spacing: 4px;
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: root.loupe-primary.filename;
+                            color: Theme.text-primary;
+                            font-size: Theme.text-md;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        if root.loupe-show-tools : HorizontalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Exposure";
+                                    active: root.loupe-base-mode == "false_color";
+                                    active-color: Theme.badge-highlight;
+                                    clicked => { root.loupe-set-base-mode("false_color"); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Focus Map";
+                                    active: root.loupe-base-mode == "heatmap";
+                                    active-color: Theme.accent-reject;
+                                    clicked => { root.loupe-set-base-mode("heatmap"); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Compare";
+                                    active: root.loupe-base-mode == "split";
+                                    active-color: Theme.badge-shadow;
+                                    clicked => { root.loupe-set-base-mode("split"); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Clipping";
+                                    active: root.loupe-zebras-enabled;
+                                    active-color: Theme.badge-highlight;
+                                    clicked => { root.loupe-toggle-zebras(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Peaking";
+                                    active: root.loupe-peaking-enabled;
+                                    active-color: Theme.status-ready;
+                                    clicked => { root.loupe-toggle-peaking(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Eyes";
+                                    active: root.loupe-face-mesh-enabled;
+                                    active-color: Theme.badge-shadow;
+                                    clicked => { root.loupe-toggle-face-mesh(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: root.loupe-guide-mode == "off" ? "Guides" :
+                                          root.loupe-guide-mode == "thirds" ? "Thirds" :
+                                          root.loupe-guide-mode == "golden" ? "Golden" :
+                                          root.loupe-guide-mode == "cross" ? "Cross" : "Diag";
+                                    active: root.loupe-guide-mode != "off";
+                                    active-color: Theme.accent-pick;
+                                    clicked => { root.loupe-cycle-guide(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LoupeChip {
+                                    text: "Scopes";
+                                    active: root.loupe-show-rail;
+                                    active-color: Theme.accent-pick;
+                                    clicked => { root.loupe-toggle-rail(); }
+                                }
+                            }
+                        }
+
                         VerticalLayout {
                             alignment: center;
                             LoupeChip {
-                                text: "False Color (C)";
-                                active: root.loupe-base-mode == "false_color";
-                                active-color: #E67E22;
-                                clicked => { root.loupe-set-base-mode("false_color"); }
+                                text: root.loupe-show-tools ? "Hide Tools" : "Tools";
+                                active: root.loupe-show-tools;
+                                active-color: Theme.bg-elevated;
+                                clicked => { root.loupe-show-tools = !root.loupe-show-tools; }
                             }
                         }
+
                         VerticalLayout {
                             alignment: center;
-                            LoupeChip {
-                                text: "Heatmap (S)";
-                                active: root.loupe-base-mode == "heatmap";
-                                active-color: #E74C3C;
-                                clicked => { root.loupe-set-base-mode("heatmap"); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            LoupeChip {
-                                text: "Split (B)";
-                                active: root.loupe-base-mode == "split";
-                                active-color: #3498DB;
-                                clicked => { root.loupe-set-base-mode("split"); }
-                            }
-                        }
-                    }
-                    Rectangle { width: 1px; height: 18px; background: #333333; }
-                    // Additive overlay toggles
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 4px;
-                        VerticalLayout {
-                            alignment: center;
-                            LoupeChip {
-                                text: "Zebras (J)";
-                                active: root.loupe-zebras-enabled;
-                                active-color: #F5B041;
-                                clicked => { root.loupe-toggle-zebras(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            LoupeChip {
-                                text: "Peaking (P)";
-                                active: root.loupe-peaking-enabled;
-                                active-color: #58D68D;
-                                clicked => { root.loupe-toggle-peaking(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            LoupeChip {
-                                text: "Mesh (F)";
-                                active: root.loupe-face-mesh-enabled;
-                                active-color: #5DADE2;
-                                clicked => { root.loupe-toggle-face-mesh(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            LoupeChip {
-                                text: root.loupe-guide-mode == "off" ? "Guides (G)" :
-                                      root.loupe-guide-mode == "thirds" ? "Thirds (G)" :
-                                      root.loupe-guide-mode == "golden" ? "Golden (G)" :
-                                      root.loupe-guide-mode == "cross" ? "Cross (G)" : "Diag (G)";
-                                active: root.loupe-guide-mode != "off";
-                                active-color: #AF7AC5;
-                                clicked => { root.loupe-cycle-guide(); }
-                            }
-                        }
-                    }
-                    Rectangle { width: 1px; height: 18px; background: #333333; }
-                    VerticalLayout {
-                        alignment: center;
-                        LoupeChip {
-                            text: "Scopes (H)";
-                            active: root.loupe-show-rail;
-                            active-color: #D4922A;
-                            clicked => { root.loupe-toggle-rail(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            text: root.loupe-auto-grade ? "Auto-Grade" : "Original";
-                            primary: root.loupe-auto-grade;
-                            compact: true;
-                            clicked => { root.toggle-loupe-auto-grade(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            text: root.loupe-primary.is-rejected ? "Restore (X)" : "Reject (X)";
-                            danger: true;
-                            compact: true;
-                            clicked => { root.toggle-reject-single(root.loupe-primary.id); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 32px;
-                            height: 28px;
-                            border-radius: 6px;
-                            background: close-ta.has-hover ? #383838 : #242424;
-                            border-width: 1px;
-                            border-color: #444444;
-                            accessible-role: button;
-                            accessible-label: "Close viewer";
-                            accessible-action-default => {
-                                root.show-loupe-modal = false;
-                                root.restore-focus();
-                            }
-                            Image {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: 14px;
-                                height: 14px;
-                                source: @image-url("icons/close.svg");
-                                colorize: #F5F5F5;
-                                image-fit: contain;
-                            }
-                            close-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
+                            Rectangle {
+                                width: 28px;
+                                height: 26px;
+                                border-radius: Theme.radius-control;
+                                background: close-ta.has-hover ? Theme.bg-elevated : transparent;
+                                accessible-role: button;
+                                accessible-label: "Close viewer";
+                                accessible-action-default => {
                                     root.show-loupe-modal = false;
                                     root.restore-focus();
+                                }
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 13px;
+                                    height: 13px;
+                                    source: @image-url("icons/close.svg");
+                                    colorize: Theme.text-primary;
+                                    image-fit: contain;
+                                }
+                                close-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.show-loupe-modal = false;
+                                        root.restore-focus();
+                                    }
                                 }
                             }
                         }
                     }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
                 }
 
+                // Main canvas area
                 HorizontalLayout {
                     vertical-stretch: 1;
-                    spacing: 10px;
+                    spacing: 0px;
 
                     Rectangle {
                         horizontal-stretch: 1;
+                        background: Theme.bg-canvas;
 
                         ZoomableImagePane {
                             width: 100%;
@@ -4124,90 +4137,30 @@ export component MainWindow inherits Window {
                             use-gpu-split: root.loupe-use-gpu-split;
                             split-right-source: root.loupe-split-right-image;
                             caption: root.loupe-caption != "" ? root.loupe-caption :
-                                     (root.loupe-primary.filename + "  |  Score " + root.loupe-primary.final-score-text +
-                                      "  |  Sharpness " + root.loupe-primary.sharpness-text +
-                                      "  |  Eyes " + root.loupe-primary.eyes-text +
-                                      "  |  Exposure " + root.loupe-primary.exposure-text +
-                                      "  |  " + root.loupe-primary.exif-summary);
-                            caption-color: #D4D4D4;
+                                     (root.loupe-primary.sharpness-text +
+                                      (root.loupe-primary.eyes-closed ? "  ·  Blink" : "") +
+                                      "  ·  " + root.loupe-primary.exif-summary);
+                            caption-color: Theme.text-secondary;
                             request-highres(id) => { root.request-loupe-highres(id); }
                             split-ratio-changed(r) => {
                                 root.loupe-split-ratio = r;
                                 root.loupe-set-split-ratio(r);
                             }
                         }
-
-                        // Bottom-center overlaying Prev / Next arrow controls
-                        Rectangle {
-                            x: (parent.width - self.width) / 2;
-                            y: parent.height - self.height - 46px;
-                            width: 96px;
-                            height: 38px;
-                            border-radius: 19px;
-                            background: #141414D8;
-                            border-width: 1px;
-                            border-color: #444444;
-
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 6px;
-                                alignment: center;
-                                Rectangle {
-                                    width: 38px;
-                                    height: 30px;
-                                    border-radius: 15px;
-                                    background: prev-ta.has-hover ? #333333 : transparent;
-                                    accessible-role: button;
-                                    accessible-label: "Previous photo";
-                                    accessible-action-default => { root.loupe-step(-1); }
-                                    Image {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        width: 15px;
-                                        height: 15px;
-                                        source: @image-url("icons/arrow-left.svg");
-                                        colorize: #F5F5F5;
-                                        image-fit: contain;
-                                    }
-                                    prev-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.loupe-step(-1); }
-                                    }
-                                }
-                                Rectangle {
-                                    width: 38px;
-                                    height: 30px;
-                                    border-radius: 15px;
-                                    background: next-ta.has-hover ? #333333 : transparent;
-                                    accessible-role: button;
-                                    accessible-label: "Next photo";
-                                    accessible-action-default => { root.loupe-step(1); }
-                                    Image {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        width: 15px;
-                                        height: 15px;
-                                        source: @image-url("icons/arrow-right.svg");
-                                        colorize: #F5F5F5;
-                                        image-fit: contain;
-                                    }
-                                    next-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.loupe-step(1); }
-                                    }
-                                }
-                            }
-                        }
                     }
 
-                    // Collapsible right-hand inspector rail (scopes + Eye PiP + overlay controls)
+                    // Collapsible right-hand inspector rail (scopes + Eye Check)
                     if root.loupe-show-rail : Rectangle {
-                        width: 272px;
-                        background: #121212;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #2A2A2A;
+                        width: 268px;
+                        background: Theme.bg-panel;
                         clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            width: 1px;
+                            height: parent.height;
+                            background: Theme.border;
+                        }
 
                         Flickable {
                             width: 100%;
@@ -4240,14 +4193,14 @@ export component MainWindow inherits Window {
                                             LoupeChip {
                                                 text: root.loupe-histogram-mode == "rgb" ? "RGB" : "Luma";
                                                 active: root.loupe-histogram-mode == "rgb";
-                                                active-color: #5DADE2;
+                                                active-color: Theme.badge-shadow;
                                                 clicked => { root.loupe-toggle-histogram-mode(); }
                                             }
                                         }
                                         Rectangle {
                                             height: 108px;
                                             border-radius: 4px;
-                                            background: #0D0D0D;
+                                            background: Theme.bg-inset;
                                             clip: true;
                                             if root.loupe-has-histogram : Image {
                                                 width: 100%;
@@ -4266,14 +4219,14 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             Text {
                                                 text: "Shadows: " + root.loupe-hist-lo-clip-text;
-                                                color: #5DADE2;
-                                                font-size: 10px;
+                                                color: Theme.badge-shadow;
+                                                font-size: Theme.text-xs;
                                                 horizontal-stretch: 1;
                                             }
                                             Text {
                                                 text: "Highlights: " + root.loupe-hist-hi-clip-text;
-                                                color: #F5B041;
-                                                font-size: 10px;
+                                                color: Theme.badge-highlight;
+                                                font-size: Theme.text-xs;
                                                 horizontal-alignment: right;
                                             }
                                         }
@@ -4308,7 +4261,7 @@ export component MainWindow inherits Window {
                                         Rectangle {
                                             height: 108px;
                                             border-radius: 4px;
-                                            background: #0D0D0D;
+                                            background: Theme.bg-inset;
                                             clip: true;
                                             if root.loupe-has-waveform : Image {
                                                 width: 100%;
@@ -4338,24 +4291,24 @@ export component MainWindow inherits Window {
                                         spacing: 6px;
                                         HorizontalLayout {
                                             Text {
-                                                text: "Face / Eye PiP";
-                                                color: #E8E8E8;
-                                                font-size: 11px;
-                                                font-weight: 700;
+                                                text: "Eye Check";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.text-sm;
+                                                font-weight: 600;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
                                             }
                                             Text {
-                                                text: root.loupe-facemesh-loading ? "Analyzing..." : root.loupe-eye-status-text;
-                                                color: root.loupe-face-detected ? #82E0AA : #8A8A8A;
-                                                font-size: 10px;
+                                                text: root.loupe-facemesh-loading ? "Checking…" : root.loupe-eye-status-text;
+                                                color: root.loupe-face-detected ? Theme.status-ready : Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 vertical-alignment: center;
                                             }
                                         }
                                         Rectangle {
                                             height: 112px;
-                                            border-radius: 4px;
-                                            background: #0D0D0D;
+                                            border-radius: Theme.radius-thumb;
+                                            background: Theme.bg-inset;
                                             clip: true;
                                             if root.loupe-has-eye-pip : Image {
                                                 width: 100%;
@@ -4364,24 +4317,24 @@ export component MainWindow inherits Window {
                                                 image-fit: contain;
                                             }
                                             if !root.loupe-has-eye-pip : Text {
-                                                text: root.loupe-facemesh-loading ? "Running FaceMesh..." : "No face detected";
-                                                color: #777777;
-                                                font-size: 11px;
+                                                text: root.loupe-facemesh-loading ? "Checking eyes…" : "No face found";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-sm;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
                                             }
                                         }
                                         HorizontalLayout {
                                             Text {
-                                                text: "L: " + root.loupe-ear-left-text + "  R: " + root.loupe-ear-right-text;
-                                                color: #B8B8B8;
-                                                font-size: 10px;
+                                                text: "L: " + root.loupe-ear-left-text + " · R: " + root.loupe-ear-right-text;
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 horizontal-stretch: 1;
                                             }
                                             Text {
-                                                text: "Sharp: " + root.loupe-eye-sharpness-text;
-                                                color: #B8B8B8;
-                                                font-size: 10px;
+                                                text: root.loupe-eye-sharpness-text;
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 horizontal-alignment: right;
                                             }
                                         }
@@ -4403,13 +4356,13 @@ export component MainWindow inherits Window {
                                             font-size: 11px;
                                             font-weight: 700;
                                         }
-                                        // Zebra highlight threshold stepper
+                                        // Highlight clipping threshold stepper
                                         HorizontalLayout {
                                             spacing: 4px;
                                             Text {
-                                                text: "Zebra Hi";
-                                                color: #B8B8B8;
-                                                font-size: 10px;
+                                                text: "Highlight Clip";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
                                             }
@@ -4419,8 +4372,8 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: root.loupe-zebra-hi;
-                                                color: #F5B041;
-                                                font-size: 11px;
+                                                color: Theme.badge-highlight;
+                                                font-size: Theme.text-sm;
                                                 font-weight: 600;
                                                 width: 28px;
                                                 horizontal-alignment: center;
@@ -4431,13 +4384,13 @@ export component MainWindow inherits Window {
                                                 clicked => { root.loupe-adjust-zebra-hi(2); }
                                             }
                                         }
-                                        // Zebra shadow threshold stepper
+                                        // Shadow clipping threshold stepper
                                         HorizontalLayout {
                                             spacing: 4px;
                                             Text {
-                                                text: "Zebra Lo";
-                                                color: #B8B8B8;
-                                                font-size: 10px;
+                                                text: "Shadow Clip";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
                                             }
@@ -4447,8 +4400,8 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: root.loupe-zebra-lo;
-                                                color: #5DADE2;
-                                                font-size: 11px;
+                                                color: Theme.badge-shadow;
+                                                font-size: Theme.text-sm;
                                                 font-weight: 600;
                                                 width: 28px;
                                                 horizontal-alignment: center;
@@ -4497,8 +4450,8 @@ export component MainWindow inherits Window {
                                             spacing: 6px;
                                             Text {
                                                 text: "Guide";
-                                                color: #B8B8B8;
-                                                font-size: 10px;
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.text-xs;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
                                             }
@@ -4508,12 +4461,153 @@ export component MainWindow inherits Window {
                                                       root.loupe-guide-mode == "golden" ? "Golden" :
                                                       root.loupe-guide-mode == "cross" ? "Cross" : "Diag";
                                                 active: root.loupe-guide-mode != "off";
-                                                active-color: #AF7AC5;
+                                                active-color: Theme.accent-pick;
                                                 clicked => { root.loupe-cycle-guide(); }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Compact Bottom Control Strip (1–5 Stars, Reject, Neutral Grade / Original)
+                Rectangle {
+                    height: 48px;
+                    background: Theme.bg-panel;
+
+                    Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        alignment: center;
+
+                        // Prev / Next navigation arrows
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 30px;
+                                    height: 28px;
+                                    border-radius: Theme.radius-control;
+                                    background: bprev-ta.has-hover ? Theme.bg-elevated : transparent;
+                                    accessible-role: button;
+                                    accessible-label: "Previous photo";
+                                    accessible-action-default => { root.loupe-step(-1); }
+                                    Image {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("icons/arrow-left.svg");
+                                        colorize: Theme.text-primary;
+                                        image-fit: contain;
+                                    }
+                                    bprev-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.loupe-step(-1); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 30px;
+                                    height: 28px;
+                                    border-radius: Theme.radius-control;
+                                    background: bnext-ta.has-hover ? Theme.bg-elevated : transparent;
+                                    accessible-role: button;
+                                    accessible-label: "Next photo";
+                                    accessible-action-default => { root.loupe-step(1); }
+                                    Image {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("icons/arrow-right.svg");
+                                        colorize: Theme.text-primary;
+                                        image-fit: contain;
+                                    }
+                                    bnext-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.loupe-step(1); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.border;
+                        }
+
+                        // 1–5 Star Rating Picker
+                        HorizontalLayout {
+                            spacing: 2px;
+                            alignment: center;
+                            for star in [1, 2, 3, 4, 5] : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 26px;
+                                    height: 26px;
+                                    border-radius: Theme.radius-control;
+                                    background: lstar-ta.has-hover ? Theme.bg-elevated : transparent;
+                                    accessible-role: button;
+                                    accessible-label: "Rate " + star + (star == 1 ? " star" : " stars");
+                                    accessible-action-default => { root.rate-selected(star); }
+                                    Text {
+                                        text: "★";
+                                        font-size: 14px;
+                                        color: star <= root.loupe-primary.rating ? Theme.accent-pick : Theme.text-muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    lstar-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.rate-selected(star); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.border;
+                        }
+
+                        // Reject / Restore button
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: root.loupe-primary.is-rejected ? "Restore" : "Reject";
+                                danger: !root.loupe-primary.is-rejected;
+                                compact: true;
+                                clicked => { root.toggle-reject-single(root.loupe-primary.id); }
+                            }
+                        }
+
+                        // Neutral Grade / Original toggle
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: root.loupe-auto-grade ? "Neutral Grade" : "Original";
+                                primary: root.loupe-auto-grade;
+                                compact: true;
+                                clicked => { root.toggle-loupe-auto-grade(); }
                             }
                         }
                     }
@@ -4527,7 +4621,7 @@ export component MainWindow inherits Window {
         if root.show-confirm-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000BB;
+            background: Theme.bg-scrim;
             TouchArea {}
 
             Rectangle {
@@ -4587,7 +4681,7 @@ export component MainWindow inherits Window {
         if root.show-about-modal : Rectangle {
             width: 100%;
             height: 100%;
-            background: #000000AA;
+            background: Theme.bg-scrim;
             TouchArea {
                 clicked => {
                     root.show-about-modal = false;
@@ -4612,27 +4706,27 @@ export component MainWindow inherits Window {
 
                     Text {
                         text: "AutoSort v0.2.0 (" + root.license-tier-label + ")";
-                        color: #F5F5F5;
-                        font-size: 18px;
-                        font-weight: 700;
+                        color: Theme.text-primary;
+                        font-size: 17px;
+                        font-weight: 600;
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "100% Local AI Photo Culling Engine\nNon-Destructive RAW Links & Adobe XMP Sidecars";
-                        color: #D0D0D0;
-                        font-size: 12px;
+                        text: "Local Photo Culling Studio\nNon-Destructive RAW Links & XMP Sidecars";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-base;
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "ONNX Runtime (ort 2.0.0-rc.15): CoreML / DirectML / CPU · LibRaw (LGPLv2.1)";
-                        color: #888888;
-                        font-size: 10px;
+                        text: "Local on-device processing · LibRaw (LGPLv2.1)";
+                        color: Theme.text-secondary;
+                        font-size: Theme.text-xs;
                         horizontal-alignment: center;
                     }
                     Text {
                         text: "Icons from SVG Repo — https://www.svgrepo.com\nCollection: ant-design-icon-library by wangwenwang3 (MIT License)";
-                        color: #8E8E8E;
-                        font-size: 10px;
+                        color: Theme.text-secondary;
+                        font-size: Theme.text-xs;
                         horizontal-alignment: center;
                     }
 

@@ -728,26 +728,17 @@ impl AppController {
 
     fn format_loupe_caption(p: &PhotoRecord) -> String {
         let mut parts = Vec::new();
-        match p.sharpness_global {
-            Some(s) => parts.push(format!("Sharpness: {s:.0} ({})", Self::sharpness_band(s))),
-            None => parts.push("Sharpness: --".to_string()),
+        if let Some(s) = p.sharpness_global {
+            parts.push(Self::sharpness_band(s).to_string());
         }
         let eyes_closed = p.ear_score.map(|e| e < 0.17).unwrap_or(false);
         if eyes_closed {
-            if let Some(e) = p.sharpness_eyes {
-                parts.push(format!("Eyes: {e:.0} (Blink)"));
-            } else {
-                parts.push("Eyes: Blink".to_string());
-            }
-        } else if let Some(e) = p.sharpness_eyes {
-            parts.push(format!("Eyes: {e:.0} ({})", Self::sharpness_band(e)));
+            parts.push("Blink".to_string());
+        } else if p.sharpness_eyes.is_some() {
+            parts.push("Eyes Open".to_string());
         }
-        match p.exposure_score {
-            Some(ex) => parts.push(format!("Exposure: {ex:.0} ({})", Self::exposure_band(ex))),
-            None => parts.push("Exposure: --".to_string()),
-        }
-        if let (Some(hl), Some(sh)) = (p.highlight_clip_ratio, p.shadow_clip_ratio) {
-            parts.push(format!("HL: {:.0}% · SH: {:.0}%", hl * 100.0, sh * 100.0));
+        if let Some(ex) = p.exposure_score {
+            parts.push(format!("{} Exposure", Self::exposure_band(ex)));
         }
         let exif = Self::format_exif_summary(p);
         if exif != "EXIF --" {
@@ -769,7 +760,8 @@ impl AppController {
         if let Some(ui) = self.ui_weak.upgrade() {
             ui.set_models_failed(false);
             ui.set_models_downloading(false);
-            ui.set_models_status_text("Checking local AI models...".into());
+            ui.set_models_status_text("Preparing smart sorting…".into());
+            ui.set_models_details_text("Verifying local model files (SHA-256).".into());
             ui.set_models_speed_eta_text("".into());
         }
 
@@ -791,8 +783,9 @@ impl AppController {
                         } => {
                             ui.set_models_downloading(false);
                             ui.set_models_failed(false);
-                            ui.set_models_status_text(
-                                format!("Checking AI model ({index}/{total}): {filename}").into(),
+                            ui.set_models_status_text("Preparing smart sorting…".into());
+                            ui.set_models_details_text(
+                                format!("Checking {index}/{total}: {filename} (SHA-256)").into(),
                             );
                             ui.set_models_speed_eta_text("".into());
                         }
@@ -814,17 +807,16 @@ impl AppController {
                             let tot_mb = total_bytes as f64 / (1024.0 * 1024.0);
                             let mbps = speed_bps / (1024.0 * 1024.0);
                             let eta_str = eta_secs
-                                .map(|s| format!("ETA {}s", s))
-                                .unwrap_or_else(|| "ETA --".into());
+                                .map(|s| format!("{s}s left"))
+                                .unwrap_or_else(|| "Calculating…".into());
 
                             ui.set_models_downloading(true);
                             ui.set_models_failed(false);
                             ui.set_models_progress(frac);
-                            ui.set_models_status_text(
-                                format!(
-                                    "Downloading AI model ({index}/{total}) {filename}: {dl_mb:.1}/{tot_mb:.1} MB"
-                                )
-                                .into(),
+                            ui.set_models_status_text("Preparing smart sorting…".into());
+                            ui.set_models_details_text(
+                                format!("{index}/{total} · {filename} · {dl_mb:.1}/{tot_mb:.1} MB")
+                                    .into(),
                             );
                             ui.set_models_speed_eta_text(
                                 format!("{mbps:.1} MB/s · {eta_str}").into(),
@@ -835,12 +827,13 @@ impl AppController {
                             index,
                             total,
                         } => {
-                            ui.set_models_status_text(
-                                format!("Ready ({index}/{total}): {filename}").into(),
+                            ui.set_models_status_text("Preparing smart sorting…".into());
+                            ui.set_models_details_text(
+                                format!("Verified {index}/{total}: {filename}").into(),
                             );
                         }
                         ModelManagerEvent::AllVerified {
-                            total_models: _,
+                            total_models,
                             mock_mode,
                         } => {
                             ui.set_models_ready(true);
@@ -849,9 +842,16 @@ impl AppController {
                             ui.set_models_progress(1.0);
                             ui.set_models_speed_eta_text("".into());
                             if mock_mode {
-                                ui.set_models_status_text("Mock AI models active".into());
+                                ui.set_models_status_text("Smart sorting ready".into());
+                                ui.set_models_details_text(
+                                    format!("Mock mode active ({total_models} models)").into(),
+                                );
                             } else {
-                                ui.set_models_status_text("AI models verified and ready".into());
+                                ui.set_models_status_text("Smart sorting ready".into());
+                                ui.set_models_details_text(
+                                    format!("All {total_models} local models verified (SHA-256)")
+                                        .into(),
+                                );
                             }
                         }
                         ModelManagerEvent::Failed { filename, error } => {
@@ -859,9 +859,8 @@ impl AppController {
                             ui.set_models_downloading(false);
                             ui.set_models_failed(true);
                             ui.set_models_speed_eta_text("".into());
-                            ui.set_models_status_text(
-                                format!("Model error on {filename}: {error}").into(),
-                            );
+                            ui.set_models_status_text("Smart sorting paused".into());
+                            ui.set_models_details_text(format!("{filename}: {error}").into());
                         }
                     }
                 });
@@ -931,12 +930,43 @@ impl AppController {
         let trimmed = raw_name.trim();
         let kind = Self::cluster_kind_singular(category);
         let lower = trimmed.to_ascii_lowercase();
-        for prefix in ["pose ", "angle ", "pose_", "angle_", "pose", "angle"] {
+        for prefix in [
+            "duplicate_group_",
+            "duplicate group ",
+            "dup_group_",
+            "dup_",
+            "cluster_",
+            "cluster ",
+            "group_",
+            "group ",
+            "pose ",
+            "angle ",
+            "pose_",
+            "angle_",
+            "pose",
+            "angle",
+        ] {
             if let Some(rest) = lower.strip_prefix(prefix) {
                 let num_part = rest.trim_matches(|c: char| c == ' ' || c == '_' || c == '-');
                 if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
                     if let Ok(n) = num_part.parse::<u32>() {
                         return format!("{kind} {n}");
+                    }
+                }
+            }
+        }
+        trimmed.to_string()
+    }
+
+    fn format_subject_label(raw_name: &str) -> String {
+        let trimmed = raw_name.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in ["subject_cluster_", "subject cluster ", "subject_", "subject "] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let num_part = rest.trim_matches(|c: char| c == ' ' || c == '_' || c == '-');
+                if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(n) = num_part.parse::<u32>() {
+                        return format!("Subject {n}");
                     }
                 }
             }
@@ -1236,7 +1266,10 @@ impl AppController {
             return;
         };
         if !ui.get_models_ready() {
-            self.show_toast("Wait for AI models to finish loading before starting.", true);
+            self.show_toast(
+                "Preparing smart sorting — please wait a moment before starting.",
+                true,
+            );
             return;
         }
 
@@ -1460,7 +1493,7 @@ impl AppController {
                             self.thumbs.load_slint_image(s.cover_thumb_path.as_deref(), 360);
                         UiSubjectCard {
                             id: s.id as i32,
-                            name: s.name.into(),
+                            name: Self::format_subject_label(&s.name).into(),
                             category: s.category.as_str().into(),
                             photo_count: s.photo_count as i32,
                             pose_count: s.pose_count as i32,
@@ -1517,7 +1550,7 @@ impl AppController {
             }
         };
 
-        ui.set_current_subject_name(detail.subject.name.into());
+        ui.set_current_subject_name(Self::format_subject_label(&detail.subject.name).into());
         ui.set_current_subject_category(detail.subject.category.as_str().into());
 
         let visible_ids: Vec<i64> = detail
@@ -1544,17 +1577,36 @@ impl AppController {
             .poses
             .into_iter()
             .filter_map(|pw| {
+                // Determine winning shot in this pose (highest non-rejected rating, then final_score)
+                let winner_id = pw
+                    .photos
+                    .iter()
+                    .filter(|p| !p.is_rejected)
+                    .max_by(|a, b| {
+                        let ra = a.manual_rating.or(a.xmp_rating).unwrap_or(0);
+                        let rb = b.manual_rating.or(b.xmp_rating).unwrap_or(0);
+                        ra.cmp(&rb).then_with(|| {
+                            a.final_score
+                                .unwrap_or(0.0)
+                                .partial_cmp(&b.final_score.unwrap_or(0.0))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                    })
+                    .map(|p| p.id);
+
                 let cards: Vec<UiPhotoCard> = pw
                     .photos
                     .iter()
                     .filter(|p| !hide_rej || !p.is_rejected)
                     .map(|p| {
-                        self.photo_to_ui_card(
+                        let mut card = self.photo_to_ui_card(
                             p,
                             selected_set.contains(&p.id),
                             Some(p.id) == focused_pid,
                             360,
-                        )
+                        );
+                        card.is_winner = Some(p.id) == winner_id;
+                        card
                     })
                     .collect();
                 if cards.is_empty() && hide_rej {
@@ -1708,17 +1760,19 @@ impl AppController {
                 .into(),
             sharpness_text: p
                 .sharpness_global
-                .map(|v| format!("{v:.0}"))
+                .map(|v| Self::sharpness_band(v).to_string())
                 .unwrap_or_else(|| "--".into())
                 .into(),
-            eyes_text: p
-                .sharpness_eyes
-                .map(|v| format!("{v:.0}"))
-                .unwrap_or_else(|| "--".into())
-                .into(),
+            eyes_text: if eyes_closed {
+                "Blink".into()
+            } else if p.sharpness_eyes.is_some() {
+                "Open".into()
+            } else {
+                "--".into()
+            },
             exposure_text: p
                 .exposure_score
-                .map(|v| format!("{v:.0}"))
+                .map(|v| Self::exposure_band(v).to_string())
                 .unwrap_or_else(|| "--".into())
                 .into(),
             highlight_clip_ratio: p.highlight_clip_ratio.unwrap_or(0.0),
@@ -1726,6 +1780,7 @@ impl AppController {
             rating,
             is_manual_rating,
             is_rejected: p.is_rejected,
+            is_winner: false,
             eyes_closed,
             is_selected,
             is_focused,
@@ -1810,36 +1865,37 @@ impl AppController {
                 ui.set_loupe_face_detected(true);
                 let l_ear = fm.left_ear;
                 let r_ear = fm.right_ear;
-                let closed = l_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false)
-                    || r_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false);
+                let left_closed = l_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false);
+                let right_closed = r_ear.map(|v| v < EAR_CLOSED_THRESHOLD).unwrap_or(false);
+                let closed = left_closed || right_closed;
                 ui.set_loupe_eye_status_text(if closed { "Blink".into() } else { "Open".into() });
                 ui.set_loupe_ear_left_text(
                     l_ear
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "--".into())
+                        .map(|_| if left_closed { "Blink" } else { "Open" })
+                        .unwrap_or("--")
                         .into(),
                 );
                 ui.set_loupe_ear_right_text(
                     r_ear
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "--".into())
+                        .map(|_| if right_closed { "Blink" } else { "Open" })
+                        .unwrap_or("--")
                         .into(),
                 );
             } else {
                 ui.set_loupe_face_detected(false);
-                ui.set_loupe_eye_status_text("No face detected".into());
+                ui.set_loupe_eye_status_text("No face found".into());
                 ui.set_loupe_ear_left_text("--".into());
                 ui.set_loupe_ear_right_text("--".into());
             }
         } else {
             ui.set_loupe_face_detected(false);
-            ui.set_loupe_eye_status_text("No face detected".into());
+            ui.set_loupe_eye_status_text("No face found".into());
             ui.set_loupe_ear_left_text("--".into());
             ui.set_loupe_ear_right_text("--".into());
         }
         ui.set_loupe_eye_sharpness_text(
             st.eye_sharpness
-                .map(|v| format!("{v:.0}"))
+                .map(|v| Self::sharpness_band(v).to_string())
                 .unwrap_or_else(|| "--".into())
                 .into(),
         );
